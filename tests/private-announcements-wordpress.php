@@ -13,16 +13,15 @@ if (!$sdk || !is_file($sdk . '/src/WordPress/WordPressStorage.php')) {
 define('WEBILIA_CONNECT_KEY', 'disposable-private-announcement-test');
 $_SERVER['HTTPS'] = 'on';
 require $bootstrap;
+require __DIR__ . '/../vendor/autoload.php';
 spl_autoload_register(static function (string $class) use ($sdk): void {
     $prefix = 'Webilia\\Connect\\';
     if (strpos($class, $prefix) !== 0) return;
     $path = $sdk . '/src/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
     if (is_file($path)) require $path;
 });
-require __DIR__ . '/../src/PrivateAnnouncementClient.php';
-require __DIR__ . '/../src/PrivateAnnouncementFeed.php';
-
 use Webilia\Connect\WordPress\WordPressStorage;
+use Webilia\WP\AnnouncementManager;
 use Webilia\WP\PrivateAnnouncementFeed;
 
 function check(bool $condition, string $message): void
@@ -72,11 +71,15 @@ $feed = new PrivateAnnouncementFeed('listdom', [$storage, 'connectionSnapshot'])
 $beforeQuery = $duringHttp = null;
 $requests = 0;
 $requestRevision = 'first';
+$serverAhead = 0;
 add_filter('query', static function (string $sql) use (&$beforeQuery): string {
     if ($beforeQuery !== null) $beforeQuery($sql);
     return $sql;
 });
-add_filter('pre_http_request', static function ($pre, array $args, string $url) use (&$duringHttp, &$requests, &$requestRevision): array {
+add_filter('pre_http_request', static function ($pre, array $args, string $url) use (&$duringHttp, &$requests, &$requestRevision, &$serverAhead): array {
+    if (strpos($url, 'https://api.webilia.com/announcements?') === 0) {
+        return ['headers' => [], 'response' => ['code' => 200, 'message' => 'OK'], 'cookies' => [], 'body' => '[]'];
+    }
     check($url === 'https://api.webilia.com/v1/connect/communications/announcements?family=listdom', 'Only the private API request is intercepted.');
     check($args['headers']['Authorization'] === 'Bearer wcx_' . $requestRevision, 'The HTTP request uses the current persisted credential.');
     $requests++;
@@ -85,11 +88,12 @@ add_filter('pre_http_request', static function ($pre, array $args, string $url) 
         $duringHttp = null;
         $callback();
     }
+    $serverTime = time() + $serverAhead;
     return ['headers' => [], 'response' => ['code' => 200, 'message' => 'OK'], 'cookies' => [], 'body' => wp_json_encode(['data' => [
-        'family' => 'listdom', 'server_time' => gmdate('c'), 'lease_seconds' => 1800, 'refresh_after_seconds' => 900,
+        'family' => 'listdom', 'server_time' => gmdate('c', $serverTime), 'lease_seconds' => 1800, 'refresh_after_seconds' => 900,
         'notices' => [[
             'id' => '12345678-1234-4234-8234-000000000001', 'title' => 'Notice for ' . $requestRevision,
-            'category' => 'educational', 'html' => '<p>Private body</p>', 'published_at' => gmdate('c', time() - 60), 'expires_at' => gmdate('c', time() + 900),
+            'category' => 'educational', 'html' => '<p>Private body</p>', 'published_at' => gmdate('c', $serverTime - 60), 'expires_at' => gmdate('c', $serverTime + 900),
         ]],
         'next_cursor' => null,
     ]])];
@@ -148,6 +152,29 @@ try {
         otherRequest($table, 'disconnect');
     };
     check($feed->snapshot()['items'] === [] && $beforeQuery === null, 'The final guarded read cannot serve a just-disconnected credential.');
+
+    otherRequest($table, 'clock_skew');
+    $requestRevision = 'clock_skew';
+    $serverAhead = 600;
+    AnnouncementManager::register('listdom', [
+        'basenames' => ['listdom/listdom.php'],
+        'private_connection' => [$storage, 'connectionSnapshot'],
+        'local_items' => [
+            ['id' => 'now', 'title' => 'Local notice'],
+            ['id' => 'future', 'title' => 'Future local notice', 'start_at' => time() + 600],
+        ],
+    ]);
+    $snapshot = AnnouncementManager::snapshot('listdom');
+    $private = array_values(array_filter($snapshot['items'], static function (array $item): bool {
+        return strpos($item['id'], 'private:listdom:') === 0;
+    }));
+    check($snapshot['active_count'] === 2 && count($private) === 1, 'A locally future API timestamp does not hide a published private notice, while a scheduled local notice stays hidden.');
+    check(strtotime($private[0]['date']) > time(), 'Keep the original API publication timestamp for display.');
+    check($private[0]['ends'] <= time() + 900, 'Use the server-relative authorized deadline on the site clock.');
+    check(AnnouncementManager::dismiss('listdom', $private[0]['id']), 'An authorized private notice can be dismissed in the shared manager.');
+    check(AnnouncementManager::action('listdom')['count'] === 1, 'Dismissals remove private notices from the active badge.');
+    otherRequest($table, 'disconnect');
+    check(count(AnnouncementManager::snapshot('listdom')['items']) === 1, 'A disconnected account exposes only the local notice.');
     echo "Private announcement integration passed with WordPress " . get_bloginfo('version') . " and MySQL " . $wpdb->db_version() . ".\n";
 } finally {
     $beforeQuery = null;
