@@ -14,10 +14,10 @@ final class PrivateAnnouncementFeed
     private string $family;
     private string $option;
     private string $capability;
-    /** @var callable(): (?array<string, mixed>) */
+    /** @var callable(): (array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null) */
     private $connectionProvider;
 
-    /** @param callable(): (?array<string, mixed>) $connectionProvider Current local Connect payload, or null. */
+    /** @param callable(): (array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null) $connectionProvider Connect's authoritative storage snapshot. */
     public function __construct(string $family, callable $connectionProvider, string $capability = 'manage_options')
     {
         if (!preg_match('/\A[a-z][a-z0-9-]{0,63}\z/', $family) || $capability === '') {
@@ -36,10 +36,11 @@ final class PrivateAnnouncementFeed
         if (!current_user_can($this->capability)) return $this->visible([]);
         global $wpdb;
         $table = $wpdb->options;
-        $connection = $this->connection();
         $raw = $this->read($table);
+        $connection = $this->connection();
+        if ($table !== $wpdb->options) return $this->visible([]);
         if ($connection === null) {
-            $this->deleteIfCurrent($table, $raw);
+            $this->clearIfCurrent($table, $raw);
             return $this->visible([]);
         }
 
@@ -48,7 +49,7 @@ final class PrivateAnnouncementFeed
         if (($state['busy_until'] ?? 0) > $now
             || (!$forceRefresh && (($state['retry_at'] ?? 0) > $now
                 || (!isset($state['next_cursor']) && ($state['refresh_at'] ?? 0) > $now)))) {
-            return $this->visible($state);
+            return $this->currentSnapshot($table);
         }
 
         // A compare-and-swap claim fences competing refreshes and an explicit
@@ -57,20 +58,20 @@ final class PrivateAnnouncementFeed
         $claim = wp_json_encode($state + ['binding' => $connection['binding'],
             'request' => bin2hex(random_bytes(16)), 'busy_until' => $now + 30,
         ]);
-        if (!is_string($claim) || !$this->replace($table, $raw, $claim)) {
+        if (!is_string($claim) || !$this->replace($table, $raw, $claim, $connection)) {
             return $this->currentSnapshot($table);
         }
 
         $replacement = $this->refresh($connection['credential'], $state);
         $current = $this->connection();
         if ($current === null || $table !== $wpdb->options || !hash_equals($connection['binding'], $current['binding'])) {
-            $this->deleteIfCurrent($table, $claim);
+            $this->clearIfCurrent($table, $claim);
             return $this->visible([]);
         }
 
         $encoded = wp_json_encode($replacement + ['binding' => $current['binding']]);
-        if (!is_string($encoded) || !$this->replace($table, $claim, $encoded)) {
-            $this->deleteIfCurrent($table, $claim);
+        if (!is_string($encoded) || !$this->replace($table, $claim, $encoded, $current)) {
+            $this->clearIfCurrent($table, $claim);
             return $this->visible([]);
         }
         return $this->currentSnapshot($table);
@@ -80,10 +81,20 @@ final class PrivateAnnouncementFeed
     public function invalidate(): void
     {
         global $wpdb;
-        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s", $this->option));
+        // Keep a unique empty state so an invalidation also fences a refresh
+        // that read an empty cache and has yet to claim it.
+        $empty = $this->emptyState();
+        $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')
+            ON DUPLICATE KEY UPDATE option_value = %s",
+            $this->option, $empty, $empty
+        ));
     }
 
-    /** @param array<string, mixed> $state @return array<string, mixed> */
+    /**
+     * @param array<string, mixed> $state
+     * @return array<string, mixed>
+     */
     private function refresh(string $credential, array $state): array
     {
         $client = new PrivateAnnouncementClient();
@@ -98,14 +109,14 @@ final class PrivateAnnouncementFeed
                 $fallback['retry_at'] = time() + self::RETRY_SECONDS;
                 return $fallback;
             }
-            if ($page['status'] !== 'success' || ($page['lease_until'] ?? 0) <= time()) {
+            if ($page['status'] !== 'success' || $page['lease_until'] <= time()) {
                 return ['retry_at' => time() + self::RETRY_SECONDS];
             }
 
-            $items = array_filter(($aggregate['items'] ?? []) + ($page['items'] ?? []), static function (array $item): bool {
+            $items = array_filter(($aggregate['items'] ?? []) + $page['items'], static function (array $item): bool {
                 return $item['expires_at'] > time();
             });
-            $cursor = count($items) >= self::DISPLAY_LIMIT ? null : ($page['next_cursor'] ?? null);
+            $cursor = count($items) >= self::DISPLAY_LIMIT ? null : $page['next_cursor'];
             if ($cursor !== null && isset($visited[$cursor])) return ['retry_at' => time() + self::RETRY_SECONDS];
 
             $aggregate = [
@@ -122,15 +133,17 @@ final class PrivateAnnouncementFeed
         return $aggregate;
     }
 
-    /** @return array{binding: string, credential: string}|null */
+    /** @return array{binding: string, credential: string, option_name: string, fingerprint: string}|null */
     private function connection(): ?array
     {
         try {
-            $payload = ($this->connectionProvider)();
+            $snapshot = ($this->connectionProvider)();
         } catch (\RuntimeException $exception) {
             return null;
         }
-        if (!is_array($payload) || ($payload['status'] ?? null) !== 'active') return null;
+        if ($snapshot === null || ($snapshot['connection']['status'] ?? null) !== 'active'
+            || $snapshot['option_name'] === '' || !preg_match('/\A[a-f0-9]{64}\z/', $snapshot['fingerprint'])) return null;
+        $payload = $snapshot['connection'];
         $credential = $payload['credential'] ?? null;
         $revision = $payload['connection_revision'] ?? '';
         $id = $payload['connection_id'] ?? 0;
@@ -142,6 +155,8 @@ final class PrivateAnnouncementFeed
         return [
             'binding' => hash_hmac('sha256', serialize([$site, $this->family, (int) $id, $revision, $credential]), wp_salt('auth')),
             'credential' => $credential,
+            'option_name' => $snapshot['option_name'],
+            'fingerprint' => $snapshot['fingerprint'],
         ];
     }
 
@@ -160,9 +175,15 @@ final class PrivateAnnouncementFeed
     private function currentSnapshot(string $table): array
     {
         global $wpdb;
-        $raw = $this->read($table);
         $connection = $this->connection();
-        return $this->visible($connection !== null && $table === $wpdb->options ? $this->state($raw, $connection['binding']) : []);
+        if ($connection === null || $table !== $wpdb->options) return $this->visible([]);
+        $raw = $wpdb->get_var($wpdb->prepare(
+            "SELECT feed.option_value FROM {$table} AS feed JOIN {$table} AS connect_row
+                ON connect_row.option_name = %s AND SHA2(connect_row.option_value, 256) = %s
+            WHERE feed.option_name = %s",
+            $connection['option_name'], $connection['fingerprint'], $this->option
+        ));
+        return $this->visible($this->state($raw, $connection['binding']));
     }
 
     /** @return array<string, mixed> */
@@ -201,19 +222,39 @@ final class PrivateAnnouncementFeed
         return $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$table} WHERE option_name = %s", $this->option));
     }
 
-    private function replace(string $table, ?string $expected, string $value): bool
+    /** @param array{option_name: string, fingerprint: string} $connection */
+    private function replace(string $table, ?string $expected, string $value, array $connection): bool
     {
         global $wpdb;
         $sql = $expected === null
-            ? $wpdb->prepare("INSERT IGNORE INTO {$table} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $this->option, $value)
-            : $wpdb->prepare("UPDATE {$table} SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s", $value, $this->option, $expected);
+            ? $wpdb->prepare(
+                "INSERT IGNORE INTO {$table} (option_name, option_value, autoload)
+                SELECT %s, %s, 'no' FROM {$table} WHERE option_name = %s AND SHA2(option_value, 256) = %s",
+                $this->option, $value, $connection['option_name'], $connection['fingerprint']
+            )
+            : $wpdb->prepare(
+                "UPDATE {$table} AS feed JOIN {$table} AS connect_row
+                    ON connect_row.option_name = %s AND SHA2(connect_row.option_value, 256) = %s
+                SET feed.option_value = %s WHERE feed.option_name = %s AND BINARY feed.option_value = %s",
+                $connection['option_name'], $connection['fingerprint'], $value, $this->option, $expected
+            );
         return $wpdb->query($sql) === 1;
     }
 
-    private function deleteIfCurrent(string $table, ?string $raw): void
+    private function clearIfCurrent(string $table, ?string $raw): void
     {
         if ($raw === null) return;
+        $state = json_decode($raw, true);
+        if (is_array($state) && isset($state['invalidated'])) return;
         global $wpdb;
-        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE option_name = %s AND BINARY option_value = %s", $this->option, $raw));
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s",
+            $this->emptyState(), $this->option, $raw
+        ));
+    }
+
+    private function emptyState(): string
+    {
+        return '{"invalidated":"' . bin2hex(random_bytes(16)) . '"}';
     }
 }

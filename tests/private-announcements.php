@@ -11,38 +11,61 @@ final class PrivateAnnouncementTestDatabase
 {
     public string $options = 'wp_options';
     public array $rows = [];
+    public $beforeWrite = null;
 
     public function prepare(string $sql, ...$args): array { return [$sql, $args]; }
 
     public function get_var(array $query): ?string
     {
-        [$sql, [$name]] = $query;
-        return $this->rows[$this->table($sql)][$name] ?? null;
+        [$sql, $args] = $query;
+        $table = $this->table($sql);
+        if (count($args) === 3) {
+            [$option, $fingerprint, $name] = $args;
+            if (!$this->matchesConnection($table, $option, $fingerprint)) return null;
+        } else {
+            [$name] = $args;
+        }
+        return $this->rows[$table][$name] ?? null;
     }
 
     public function query(array $query): int
     {
         [$sql, $args] = $query;
         $table = $this->table($sql);
+        if ($this->beforeWrite !== null) {
+            $hook = $this->beforeWrite;
+            $this->beforeWrite = null;
+            $hook();
+        }
         if (strpos($sql, 'INSERT IGNORE') === 0) {
-            [$name, $value] = $args;
-            if (isset($this->rows[$table][$name])) return 0;
+            [$name, $value, $option, $fingerprint] = $args;
+            if (isset($this->rows[$table][$name]) || !$this->matchesConnection($table, $option, $fingerprint)) return 0;
             $this->rows[$table][$name] = $value;
             return 1;
         }
         if (strpos($sql, 'UPDATE') === 0) {
-            [$value, $name, $expected] = $args;
+            if (count($args) === 5) {
+                [$option, $fingerprint, $value, $name, $expected] = $args;
+                if (!$this->matchesConnection($table, $option, $fingerprint)) return 0;
+            } else {
+                [$value, $name, $expected] = $args;
+            }
             if (($this->rows[$table][$name] ?? null) !== $expected) return 0;
             $this->rows[$table][$name] = $value;
             return 1;
         }
-        if (strpos($sql, 'DELETE') === 0) {
-            $name = $args[0];
-            if (!isset($this->rows[$table][$name]) || (isset($args[1]) && $this->rows[$table][$name] !== $args[1])) return 0;
-            unset($this->rows[$table][$name]);
+        if (strpos($sql, 'INSERT INTO') === 0) {
+            [$name, $value] = $args;
+            $this->rows[$table][$name] = $value;
             return 1;
         }
         throw new RuntimeException('Unexpected SQL in private announcement test.');
+    }
+
+    private function matchesConnection(string $table, string $option, string $fingerprint): bool
+    {
+        $value = $this->rows[$table][$option] ?? null;
+        return is_string($value) && hash('sha256', $value) === $fingerprint;
     }
 
     private function table(string $sql): string
@@ -100,7 +123,16 @@ function notice(int $number, string $expiration = '2030-01-01T01:00:00+00:00'): 
 }
 
 $connection = ['connection_id' => 10, 'status' => 'active', 'site_url' => 'https://EXAMPLE.test:443/', 'credential' => 'wcx_first', 'connection_revision' => 'one'];
-$provider = static function () use (&$connection): ?array { return $connection; };
+$provider = static function () use (&$connection, $wpdb): ?array {
+    $option = 'webilia_connect_connection';
+    if ($connection === null) {
+        unset($wpdb->rows[$wpdb->options][$option]);
+        return null;
+    }
+    $value = json_encode($connection);
+    $wpdb->rows[$wpdb->options][$option] = $value;
+    return ['connection' => $connection, 'option_name' => $option, 'fingerprint' => hash('sha256', $value)];
+};
 $feed = new PrivateAnnouncementFeed('listdom', $provider);
 $time = time();
 $responses[] = page([notice(1, '2030-01-01T00:01:00Z')], 3600);
@@ -112,7 +144,7 @@ check($first['items'][0]['id'] === notice(1)['id'] && $first['items'][0]['title'
     && $first['items'][0]['html'] === '<p>Content</p>' && $first['items'][0]['cta_url'] === '', 'IDs are preserved and display content is cleaned.');
 check($requests[0][0] === 'https://api.webilia.com/v1/connect/communications/announcements?family=listdom'
     && $requests[0][1]['headers']['Authorization'] === 'Bearer wcx_first' && $requests[0][1]['redirection'] === 0, 'Authentication is sent only to the private HTTPS endpoint.');
-check(strpos(json_encode($wpdb->rows), $connection['credential']) === false, 'The option never stores the bearer credential.');
+check(strpos($wpdb->rows['wp_options']['webilia_private_announcements_v1_listdom'], $connection['credential']) === false, 'The feed option never stores the bearer credential.');
 check($feed->snapshot() === $first && count($requests) === 1, 'An unexpired snapshot avoids an extra refresh.');
 
 $authorized = false;
@@ -165,6 +197,7 @@ $complete = $feed->snapshot();
 check(array_column($complete['items'], 'id') === [notice(3)['id'], notice(4)['id']]
     && $complete['lease_until'] <= time() + 30 && $complete['lease_until'] > $time, 'Later requests continue from the cursor and preserve the earliest deadline.');
 
+$staleSnapshot = $provider();
 $responses[] = static function () use (&$connection, $feed): array {
     $connection['connection_revision'] = 'two';
     $connection['credential'] = 'wcx_second';
@@ -174,16 +207,22 @@ $responses[] = static function () use (&$connection, $feed): array {
 };
 check($feed->snapshot(true)['items'] === [], 'The in-flight old credential response is discarded.');
 check($feed->snapshot()['items'][0]['id'] === notice(5)['id'], 'The stale refresh cannot overwrite or delete the new credential snapshot.');
+$stale = new PrivateAnnouncementFeed('listdom', static function () use ($staleSnapshot): array { return $staleSnapshot; });
+check($stale->snapshot(true)['items'] === [] && $feed->snapshot()['items'][0]['id'] === notice(5)['id'], 'An old connection witness cannot claim newer cache data.');
+$wpdb->beforeWrite = static function () use ($feed): void { $feed->invalidate(); };
+check($feed->snapshot(true)['items'] === [], 'Invalidation before a claim prevents the HTTP request.');
+$responses[] = page([notice(5)]);
+$feed->snapshot(true);
 $responses[] = static function () use ($feed): array {
     $feed->invalidate();
     return page([notice(7)]);
 };
-check($feed->snapshot(true)['items'] === [] && !isset($wpdb->rows['wp_options'][$key]), 'An explicit invalidation fences an in-flight refresh on the same credential.');
+check($feed->snapshot(true)['items'] === [] && isset(json_decode($wpdb->rows['wp_options'][$key], true)['invalidated']), 'An explicit invalidation fences an in-flight refresh on the same credential.');
 
 $responses[] = page([notice(8)]);
 $feed->snapshot(true);
 $connection = null;
-check($feed->snapshot()['items'] === [] && !isset($wpdb->rows['wp_options'][$key]), 'A disconnected site discards its cached lease and notices.');
+check($feed->snapshot()['items'] === [] && isset(json_decode($wpdb->rows['wp_options'][$key], true)['invalidated']), 'A disconnected site discards its cached lease and notices.');
 check($responses === [], 'All simulated requests were consumed.');
 
 echo "Private announcement checks passed.\n";

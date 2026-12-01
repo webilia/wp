@@ -10,16 +10,18 @@ use Webilia\Connect\WordPress\WordPressStorage;
 use Webilia\WP\PrivateAnnouncementFeed;
 
 $storage = new WordPressStorage();
-$feed = new PrivateAnnouncementFeed('listdom', [$storage, 'connection']);
+$feed = new PrivateAnnouncementFeed('listdom', [$storage, 'connectionSnapshot']);
 $snapshot = $feed->snapshot();
 ```
 
-The callable supplies the current site's active Connect payload, or null when
-disconnected. This reuses the encrypted Connect storage and works with the
-existing SDK contract. Pass a fresh reader rather than a connection captured
-once per request. Consumers should call `$feed->invalidate()` on connection
+The callable reads the current site's persisted Connect snapshot through the
+SDK's `connectionSnapshot()` method. The snapshot combines the decrypted payload
+and an opaque fingerprint of its encrypted storage record. Feed reads and
+conditional writes verify that fingerprint against the database.
+Consumers should call `$feed->invalidate()` on connection
 changes, disconnect, or a local change to announcement preferences. Invalidation
-also prevents an in-flight refresh from restoring deleted content.
+leaves a fresh empty cache state that fences refreshes before they claim the
+cache and while they fetch pages.
 
 `snapshot()` requires `manage_options` by default. Products can pass their
 existing announcement capability as the third constructor argument. The return
@@ -49,3 +51,9 @@ refresh replaces prior content with authorized results from that refresh.
 The next milestone wires this service into Listdom's inbox and connection
 lifecycle. The generic public announcements manager continues to serve public
 and local notices through its own cache.
+
+Run `php tests/private-announcements-wordpress.php` with
+`WEBILIA_TEST_WORDPRESS_BOOTSTRAP` pointing to `wp-load.php` in an installed,
+disposable WordPress/MySQL site and `WEBILIA_TEST_CONNECT_PATH` pointing to
+the SDK checkout. The integration uses a temporary options table, real
+WordPress option caches and independent PHP writer processes.

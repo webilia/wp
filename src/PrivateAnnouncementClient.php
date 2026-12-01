@@ -63,7 +63,10 @@ final class PrivateAnnouncementClient
         ];
     }
 
-    /** @param array<string, mixed> $notice @return array<string, mixed>|null */
+    /**
+     * @param array<string, mixed> $notice
+     * @return array<string, mixed>|null
+     */
     private static function notice(array $notice, int $started, int $serverTime): ?array
     {
         $id = $notice['id'] ?? null;
