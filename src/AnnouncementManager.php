@@ -47,6 +47,9 @@ final class AnnouncementManager
         add_action('admin_footer', [self::class, 'footer']);
         add_action('wp_ajax_webilia_announcements_read', [self::class, 'ajaxRead']);
         add_action('wp_ajax_webilia_announcements_dismiss', [self::class, 'ajaxDismiss']);
+        add_action('added_option', [self::class, 'connectionChanged'], 10, 1);
+        add_action('updated_option', [self::class, 'connectionChanged'], 10, 1);
+        add_action('deleted_option', [self::class, 'connectionChanged'], 10, 1);
     }
 
     /**
@@ -178,7 +181,7 @@ final class AnnouncementManager
      * @param string $consumer
      * @return array<string, mixed>
      */
-    public static function snapshot(string $consumer): array
+    public static function snapshot(string $consumer, bool $includePrivate = true): array
     {
         $config = self::config($consumer);
         self::refresh($consumer);
@@ -191,6 +194,17 @@ final class AnnouncementManager
             $id = !empty($raw['shared']) ? 'local:shared:' : 'local:consumer:' . $consumer . ':';
             $item = self::normalize($raw, $id . (string) $raw['id']);
             if ($item) $items[] = $item;
+        }
+
+        $private = $includePrivate ? self::privateFeed($consumer) : null;
+        if ($private) {
+            foreach ($private->snapshot()['items'] as $notice) {
+                $item = self::normalize([
+                    'title' => $notice['title'], 'description' => $notice['html'], 'url' => $notice['cta_url'],
+                    'cta_label' => $notice['cta_label'], 'created_at' => $notice['published_at'], 'expires_at' => $notice['expires_at'],
+                ], 'private:' . $consumer . ':' . $notice['id']);
+                if ($item) $items[] = $item;
+            }
         }
 
         $dismissals = (array) get_option(self::DISMISSALS, []);
@@ -214,6 +228,22 @@ final class AnnouncementManager
         return ['items' => $visible, 'unavailable' => !$usable,
             'active_count' => count(array_filter($visible, static function ($item): bool { return $item['state'] === 'active';
 }))];
+    }
+
+    private static function privateFeed(string $consumer): ?PrivateAnnouncementFeed
+    {
+        $config = self::config($consumer);
+        if (!is_callable($config['private_connection'] ?? null)) return null;
+        return new PrivateAnnouncementFeed($consumer, $config['private_connection'], $config['private_capability'] ?? 'manage_options');
+    }
+
+    public static function connectionChanged(string $option): void
+    {
+        if ($option !== 'webilia_connect_connection') return;
+        foreach (array_keys(self::$consumers) as $consumer) {
+            $feed = self::privateFeed($consumer);
+            if ($feed) $feed->invalidate();
+        }
     }
 
     /**
@@ -297,7 +327,7 @@ final class AnnouncementManager
      */
     public static function ajaxRead(): void
     {
-        wp_send_json_success(self::snapshot(self::authorizedConsumer()));
+        wp_send_json_success(self::browserSnapshot(self::authorizedConsumer()));
     }
 
     /**
@@ -307,8 +337,23 @@ final class AnnouncementManager
     {
         $consumer = self::authorizedConsumer();
         $id = isset($_POST['id']) && is_string($_POST['id']) ? wp_unslash($_POST['id']) : '';
-        if (!self::dismiss($consumer, $id)) wp_send_json_error(['message' => 'Unknown announcement'], 400);
-        wp_send_json_success(self::snapshot($consumer));
+        $dismissed = self::dismiss($consumer, $id);
+        $snapshot = self::browserSnapshot($consumer);
+        if (!$dismissed) wp_send_json_error(['message' => 'Unknown announcement'] + $snapshot, 400);
+        wp_send_json_success($snapshot);
+    }
+
+    private static function browserSnapshot(string $consumer): array
+    {
+        $snapshot = self::snapshot($consumer);
+        $now = microtime(true);
+        foreach ($snapshot['items'] as &$item) {
+            if (strpos($item['id'], 'private:') === 0) {
+                $item['remaining_ms'] = max(0, (int) floor(($item['ends'] - $now) * 1000));
+            }
+        }
+        unset($item);
+        return $snapshot;
     }
 
     /**
@@ -328,9 +373,10 @@ final class AnnouncementManager
     {
         foreach (self::$consumers as $consumer => $config) {
             if (!self::onScreen($config)) continue;
-            self::snapshot($consumer);
+            self::snapshot($consumer, false);
             Assets::enqueue(['announcements'], $config['ui_url']);
-            wp_enqueue_script('webilia-wp-v1-announcements', rtrim($config['package_url'], '/') . '/assets/js/announcements.js',
+            $handle = self::privateFeed($consumer) ? 'webilia-wp-v1-private-inbox' : 'webilia-wp-v1-announcements';
+            wp_enqueue_script($handle, rtrim($config['package_url'], '/') . '/assets/js/announcements.js',
                 ['webilia-ui-v1-announcements'], Version::VALUE, true);
         }
     }
@@ -343,7 +389,7 @@ final class AnnouncementManager
     {
         $config = self::config($consumer);
         if (!current_user_can($config['capability'])) return [];
-        $snapshot = self::snapshot($consumer);
+        $snapshot = self::snapshot($consumer, false);
         return ['type' => 'button', 'icon' => 'bell', 'label' => $config['title'],
             'target' => 'webilia-announcements-' . $consumer, 'count' => $snapshot['active_count']];
     }
@@ -357,7 +403,7 @@ final class AnnouncementManager
         $config = self::config($consumer);
         if (!current_user_can($config['capability']) || isset(self::$rendered[$consumer])) return '';
         self::$rendered[$consumer] = true;
-        $snapshot = self::snapshot($consumer);
+        $snapshot = self::snapshot($consumer, false);
         $props = ['id' => 'webilia-announcements-' . $consumer, 'title' => $config['title'],
             'labels' => $config['labels'], 'class' => $config['class'] ?? ''];
         foreach (['active', 'dismissed'] as $state) {
@@ -369,7 +415,8 @@ final class AnnouncementManager
         $data = array_merge($snapshot, ['consumer' => $consumer, 'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('webilia_announcements_' . $consumer), 'labels' => $config['labels'],
             'scope' => 'site-' . get_current_blog_id()]);
-        return '<div data-webilia-announcements="' . Html::escape(wp_json_encode($data)) . '">' . AnnouncementCenter::render($props) . '</div>';
+        $attribute = self::privateFeed($consumer) ? 'data-webilia-private-announcements' : 'data-webilia-announcements';
+        return '<div ' . $attribute . '="' . Html::escape(wp_json_encode($data)) . '">' . AnnouncementCenter::render($props) . '</div>';
     }
 
     /**

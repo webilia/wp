@@ -48,9 +48,14 @@ empty page. If more pages remain, the next authorized read continues the
 refresh under the earliest deadline from the pages collected so far. A new
 refresh replaces prior content with authorized results from that refresh.
 
-The next milestone wires this service into Listdom's inbox and connection
-lifecycle. The generic public announcements manager continues to serve public
-and local notices through its own cache.
+Listdom uses this service in its inbox. Consumers of the shared
+AnnouncementManager can opt in by registering their product family as the
+consumer ID and setting private_connection to the same authoritative callable.
+Private items are fetched when the inbox opens. The browser removes them when
+the current lease runs out and reconciles them with the server after dismissal.
+The existing public and local announcement cache and dismissal IDs remain
+independent of the private feed. The manager invalidates opted-in feeds when the
+site's persisted Connect option changes.
 
 Run `php tests/private-announcements-wordpress.php` with
 `WEBILIA_TEST_WORDPRESS_BOOTSTRAP` pointing to `wp-load.php` in an installed,
