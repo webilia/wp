@@ -389,7 +389,7 @@ final class AnnouncementManager
     {
         $config = self::config($consumer);
         if (!current_user_can($config['capability'])) return [];
-        $snapshot = self::snapshot($consumer, false);
+        $snapshot = self::snapshot($consumer);
         return ['type' => 'button', 'icon' => 'bell', 'label' => $config['title'],
             'target' => 'webilia-announcements-' . $consumer, 'count' => $snapshot['active_count']];
     }
@@ -403,7 +403,19 @@ final class AnnouncementManager
         $config = self::config($consumer);
         if (!current_user_can($config['capability']) || isset(self::$rendered[$consumer])) return '';
         self::$rendered[$consumer] = true;
-        $snapshot = self::snapshot($consumer, false);
+        $private = self::privateFeed($consumer) !== null;
+        $snapshot = $private ? self::browserSnapshot($consumer) : self::snapshot($consumer, false);
+        if ($private) {
+            $badgeDeadline = null;
+            $snapshot['items'] = array_values(array_filter($snapshot['items'], static function (array $item) use (&$badgeDeadline): bool {
+                if (!isset($item['remaining_ms'])) return true;
+                if ($item['state'] === 'active') {
+                    $badgeDeadline = min($badgeDeadline ?? PHP_INT_MAX, $item['remaining_ms']);
+                }
+                return false;
+            }));
+            $snapshot['private_badge_ms'] = $badgeDeadline;
+        }
         $props = ['id' => 'webilia-announcements-' . $consumer, 'title' => $config['title'],
             'labels' => $config['labels'], 'class' => $config['class'] ?? ''];
         foreach (['active', 'dismissed'] as $state) {
@@ -415,7 +427,7 @@ final class AnnouncementManager
         $data = array_merge($snapshot, ['consumer' => $consumer, 'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('webilia_announcements_' . $consumer), 'labels' => $config['labels'],
             'scope' => 'site-' . get_current_blog_id()]);
-        $attribute = self::privateFeed($consumer) ? 'data-webilia-private-announcements' : 'data-webilia-announcements';
+        $attribute = $private ? 'data-webilia-private-announcements' : 'data-webilia-announcements';
         return '<div ' . $attribute . '="' . Html::escape(wp_json_encode($data)) . '">' . AnnouncementCenter::render($props) . '</div>';
     }
 

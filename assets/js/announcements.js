@@ -87,6 +87,7 @@
 
     ui = WebiliaUI.announcements.init(modal, {
       ...config,
+      items: undefined,
       load: async () => {
         if (!cachedRead && !await request('webilia_announcements_read')) throw new Error(config.labels.error);
         return visible();
@@ -102,6 +103,9 @@
         if (!ok) throw new Error(config.labels.error);
       },
     });
+    if (config.private_badge_ms !== null) {
+      setTimeout(reconcileCards, Math.max(0, config.private_badge_ms - performance.now()));
+    }
 
     // A concurrent public dismissal can repaint its own copy of the list.
     document.addEventListener('wui:announcement:dismissed', reconcileCards);

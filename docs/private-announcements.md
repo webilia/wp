@@ -51,7 +51,8 @@ refresh replaces prior content with authorized results from that refresh.
 Listdom uses this service in its inbox. Consumers of the shared
 AnnouncementManager can opt in by registering their product family as the
 consumer ID and setting private_connection to the same authoritative callable.
-Private items are fetched when the inbox opens. The browser removes them when
+The initial badge includes authorized private items. Private content loads
+when the inbox opens. The browser removes it when
 the current lease runs out and reconciles them with the server after dismissal.
 The existing public and local announcement cache and dismissal IDs remain
 independent of the private feed. The manager invalidates opted-in feeds when the
