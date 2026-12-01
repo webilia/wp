@@ -10,20 +10,35 @@
     const modal = wrapper.querySelector('[data-wui-modal]');
     const prefix = 'private:' + config.consumer + ':';
     const isPrivate = item => item.id.startsWith(prefix);
+    const navigationStart = performance.timeOrigin || Date.now() - performance.now();
+    const elapsed = () => Math.max(performance.now(), Date.now() - navigationStart);
+    const badgeDeadlines = (snapshot, start) => (snapshot.private_active_remaining_ms || [])
+      .filter(value => Number.isFinite(value) && value > 0).map(value => start + value);
     let latest = config;
+    let privateBadge = badgeDeadlines(config, 0);
     let generation = 0;
+    let pending = Promise.resolve();
     let cachedRead = false;
     let expiryTimer;
     let opened = false;
     let ui;
 
-    const visible = () => ({ ...latest, items: latest.items.filter(item => !isPrivate(item) || item.deadline > performance.now()) });
+    const visible = () => {
+      const now = elapsed();
+      return { ...latest, items: latest.items.filter(item => !isPrivate(item) || item.deadline > now) };
+    };
     const reconcileCards = () => {
-      const authorized = new Set(visible().items.map(item => item.id));
+      const authorized = new Map(visible().items.filter(isPrivate).map(item => [item.id, item.state]));
+      let publicCount = 0;
       for (const list of modal.querySelectorAll('[data-wui-announcement-list]')) {
+        const state = list.dataset.wuiAnnouncementList;
         for (const card of list.querySelectorAll('[data-wui-announcement-id]')) {
           const id = card.dataset.wuiAnnouncementId;
-          if (id.startsWith(prefix) && !authorized.has(id)) card.remove();
+          if (id.startsWith(prefix)) {
+            if (authorized.get(id) !== state) card.remove();
+          } else if (state === 'active') {
+            publicCount++;
+          }
         }
         if (!list.children.length) {
           const empty = document.createElement('p');
@@ -31,7 +46,8 @@
           list.append(empty);
         }
       }
-      const count = modal.querySelectorAll('[data-wui-announcement-list="active"] [data-wui-announcement-id]').length;
+      const count = publicCount + privateBadge.filter(deadline => deadline > elapsed()).length
+        + [...authorized.values()].filter(state => state === 'active').length;
       for (const button of document.querySelectorAll('[data-wui-modal-open]')) {
         if (button.dataset.wuiModalOpen !== modal.id) continue;
         const badge = button.querySelector('[data-wui-announcement-count]');
@@ -45,43 +61,62 @@
 
     const scheduleExpiry = () => {
       clearTimeout(expiryTimer);
-      const deadlines = visible().items.filter(isPrivate).map(item => item.deadline);
+      const now = elapsed();
+      privateBadge = privateBadge.filter(deadline => deadline > now);
+      const deadlines = [...privateBadge, ...visible().items.filter(isPrivate).map(item => item.deadline)];
       if (deadlines.length) {
         expiryTimer = setTimeout(() => {
           latest = visible();
           reconcileCards();
           scheduleExpiry();
-        }, Math.max(1, Math.ceil(Math.min(...deadlines) - performance.now())));
+        }, Math.max(1, Math.ceil(Math.min(...deadlines) - now)));
       }
     };
 
     const discardPrivate = () => {
       generation++;
+      privateBadge = [];
       latest = { ...latest, items: latest.items.filter(item => !isPrivate(item)) };
       reconcileCards();
       scheduleExpiry();
     };
 
-    const request = async (action, id = '') => {
-      const ticket = ++generation;
-      const started = performance.now();
-      let result;
-      try {
-        const response = await fetch(config.ajaxUrl, { method: 'POST', credentials: 'same-origin',
-          body: new URLSearchParams({ action, consumer: config.consumer, nonce: config.nonce, id }) });
-        result = await response.json();
-        if (!Array.isArray(result.data?.items)) throw new Error(config.labels.error);
-        if (ticket === generation) {
+    const request = (action, id = '', countOnly = false) => {
+      const ticket = generation;
+      // Serialize this inbox's reads and dismissals so overlapping actions
+      // cannot replace a newer authorization with an older response.
+      const queued = pending.then(async () => {
+        if (ticket !== generation) return false;
+        const started = elapsed();
+        try {
+          const body = new URLSearchParams({ action, consumer: config.consumer, nonce: config.nonce, id });
+          if (countOnly) body.set('private_count_only', '1');
+          const response = await fetch(config.ajaxUrl, { method: 'POST', credentials: 'same-origin', body });
+          const result = await response.json();
+          if (ticket !== generation) return false;
+          if (!Array.isArray(result.data?.items)) throw new Error(config.labels.error);
+          privateBadge = badgeDeadlines(result.data, started);
           latest = { ...result.data, items: result.data.items.map(item => isPrivate(item)
-            ? { ...item, deadline: started + item.remaining_ms } : item) };
+            ? { ...item, deadline: started + Number(item.remaining_ms) } : item) };
           latest = visible();
           reconcileCards();
           scheduleExpiry();
+          return response.ok && result.success;
+        } catch (error) {
+          if (ticket === generation) discardPrivate();
+          throw error;
         }
-        return response.ok && result.success;
-      } catch (error) {
-        if (ticket === generation) discardPrivate();
-        throw error;
+      });
+      pending = queued.catch(() => {});
+      return queued;
+    };
+
+    const repaint = () => {
+      cachedRead = true;
+      try {
+        return ui.refresh();
+      } finally {
+        cachedRead = false;
       }
     };
 
@@ -96,25 +131,26 @@
         const ok = await request('webilia_announcements_dismiss', id);
         // The UI also maintains public dismissal state. Repaint from the server
         // before its dismissal callback runs, including on a rejected action.
-        cachedRead = true;
-        const repaint = ui.refresh();
-        cachedRead = false;
-        await repaint;
+        await repaint();
         if (!ok) throw new Error(config.labels.error);
       },
     });
-    if (config.private_badge_ms !== null) {
-      setTimeout(reconcileCards, Math.max(0, config.private_badge_ms - performance.now()));
+    // Guard all paints, including shared UI versions that repaint from their
+    // internal list without calling the adapter first.
+    const observer = new MutationObserver(reconcileCards);
+    for (const list of modal.querySelectorAll('[data-wui-announcement-list]')) {
+      observer.observe(list, { childList: true });
     }
-
-    // A concurrent public dismissal can repaint its own copy of the list.
-    document.addEventListener('wui:announcement:dismissed', reconcileCards);
+    reconcileCards();
+    scheduleExpiry();
     modal.addEventListener('wui:modal:opened', () => { opened = true; });
     modal.addEventListener('wui:modal:closed', () => { opened = false; });
     const checkConnection = () => {
-      if (document.hidden) return;
       discardPrivate();
-      if (opened) ui.refresh();
+      if (document.hidden) return;
+      request('webilia_announcements_read', '', !opened).then(ok => {
+        if (ok && opened) return repaint();
+      }).catch(() => {});
     };
     document.addEventListener('visibilitychange', checkConnection);
     window.addEventListener('pageshow', event => { if (event.persisted) checkConnection(); });

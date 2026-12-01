@@ -209,13 +209,17 @@ final class AnnouncementManager
 
         $dismissals = (array) get_option(self::DISMISSALS, []);
         $visible = [];
+        $now = time();
         foreach ($items as $item) {
             // Keep the published service's existing IDs; custom servers have independent identities.
             if (strpos($item['id'], 'remote:') === 0 && $config['server'] !== 'https://api.webilia.com/announcements') {
                 $item['id'] = 'remote:' . hash('sha256', $config['server']) . ':' . substr($item['id'], 7);
             }
 
-            if ($item['starts'] > time() || ($item['ends'] > 0 && $item['ends'] <= time())) continue;
+            // The private API has already authorized publication. Keep its
+            // timestamp for display and ordering, even if the site clock lags.
+            $privateItem = strpos($item['id'], 'private:') === 0;
+            if ((!$privateItem && $item['starts'] > $now) || ($item['ends'] > 0 && $item['ends'] <= $now)) continue;
             $dismissed = isset($dismissals[$item['id']]) || get_option(self::dismissalKey($item['id']), false) !== false;
             $item['state'] = $dismissed ? 'dismissed' : 'active';
             $visible[$item['id']] = $item;
@@ -327,7 +331,7 @@ final class AnnouncementManager
      */
     public static function ajaxRead(): void
     {
-        wp_send_json_success(self::browserSnapshot(self::authorizedConsumer()));
+        wp_send_json_success(self::browserSnapshot(self::authorizedConsumer(), ($_POST['private_count_only'] ?? '') === '1'));
     }
 
     /**
@@ -343,16 +347,27 @@ final class AnnouncementManager
         wp_send_json_success($snapshot);
     }
 
-    private static function browserSnapshot(string $consumer): array
+    /** @return array<string, mixed> */
+    private static function browserSnapshot(string $consumer, bool $countOnly = false): array
     {
         $snapshot = self::snapshot($consumer);
         $now = microtime(true);
-        foreach ($snapshot['items'] as &$item) {
+        $items = [];
+        $privateDeadlines = [];
+        foreach ($snapshot['items'] as $item) {
             if (strpos($item['id'], 'private:') === 0) {
-                $item['remaining_ms'] = max(0, (int) floor(($item['ends'] - $now) * 1000));
+                $remaining = (int) floor(($item['ends'] - $now) * 1000);
+                if ($remaining <= 0) continue;
+                if ($countOnly) {
+                    if ($item['state'] === 'active') $privateDeadlines[] = $remaining;
+                    continue;
+                }
+                $item['remaining_ms'] = $remaining;
             }
+            $items[] = $item;
         }
-        unset($item);
+        $snapshot['items'] = $items;
+        if ($countOnly) $snapshot['private_active_remaining_ms'] = $privateDeadlines;
         return $snapshot;
     }
 
@@ -404,18 +419,7 @@ final class AnnouncementManager
         if (!current_user_can($config['capability']) || isset(self::$rendered[$consumer])) return '';
         self::$rendered[$consumer] = true;
         $private = self::privateFeed($consumer) !== null;
-        $snapshot = $private ? self::browserSnapshot($consumer) : self::snapshot($consumer, false);
-        if ($private) {
-            $badgeDeadline = null;
-            $snapshot['items'] = array_values(array_filter($snapshot['items'], static function (array $item) use (&$badgeDeadline): bool {
-                if (!isset($item['remaining_ms'])) return true;
-                if ($item['state'] === 'active') {
-                    $badgeDeadline = min($badgeDeadline ?? PHP_INT_MAX, $item['remaining_ms']);
-                }
-                return false;
-            }));
-            $snapshot['private_badge_ms'] = $badgeDeadline;
-        }
+        $snapshot = $private ? self::browserSnapshot($consumer, true) : self::snapshot($consumer, false);
         $props = ['id' => 'webilia-announcements-' . $consumer, 'title' => $config['title'],
             'labels' => $config['labels'], 'class' => $config['class'] ?? ''];
         foreach (['active', 'dismissed'] as $state) {
