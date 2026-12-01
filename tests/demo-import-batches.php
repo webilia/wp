@@ -93,6 +93,61 @@ check($last->data['processed'] === 43 && $last->data['counts'] === ['successful'
 check(count($GLOBALS['insert_attempts']) === 41, 'Adjacent author/term nodes never skip or repeat a valid post.');
 remove_filter('wxr_importer.pre_process.term', '__return_false');
 
+// Reimport edited posts by their GUID, including escaped GUIDs, without title/content matching.
+$GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = [];
+$events = [];
+$xml = str_replace('https://old.test/', 'https://old.test/?source=demo&amp;post=', batchXML(21, true));
+$config = batchConfig(['key' => 'edited-posts', 'local_import_file' => batchFile($xml)], $events);
+batchFinish(new BatchProbe($config));
+foreach ($GLOBALS['imported_posts'] as &$post) {
+    $post['post_title'] = 'Edited ' . $post['post_title'];
+    $post['post_content'] = 'Edited content';
+    $post['post_date'] = '2026-01-01 00:00:00';
+}
+unset($post);
+$GLOBALS['insert_attempts'] = $GLOBALS['guid_lookups'] = [];
+$last = batchFinish(new BatchProbe($config));
+check($last->data['counts'] === ['successful' => 0, 'skipped' => 21, 'failed' => 0], 'Reimport skips edited posts with the same GUID.');
+check(count($GLOBALS['imported_posts']) === 21 && $GLOBALS['insert_attempts'] === [], 'Edited posts are never reinserted.');
+check(count($GLOBALS['guid_lookups']) === 21, 'Duplicate detection queries only source GUIDs rather than preloading all posts.');
+$freshXML = str_replace('https://old.test/', 'https://different.test/', batchXML(1));
+$freshConfig = batchConfig(['key' => 'new-guid', 'local_import_file' => batchFile($freshXML)], $events);
+$GLOBALS['imported_posts'][1001]['post_title'] = 'Record 1';
+$last = batchFinish(new BatchProbe($freshConfig));
+check($last->data['counts']['successful'] === 1 && count($GLOBALS['insert_attempts']) === 1, 'Matching titles with distinct GUIDs retain the original GUID-based import behavior.');
+
+// A theme switch must reject both the first Customizer batch and a later resumed batch.
+$events = [];
+$themeMods = [];
+for ($i = 1; $i <= 21; $i++) $themeMods['review_mod_' . $i] = $i;
+$customizerPath = batchFile(serialize(['template' => 'example-theme', 'mods' => $themeMods,
+    'options' => ['review_customizer_option' => 'Imported option']]));
+$config = batchConfig(['key' => 'theme-switch', 'local_import_file' => batchFile(batchXML(0)),
+    'local_import_customizer_file' => $customizerPath], $events);
+$probe = new BatchProbe($config);
+for ($i = 0; $i < 3; $i++) $last = batchRequest($probe);
+check($last->data['stage'] === 'customizer', 'Theme-switch fixture reaches Customizer after preparation.');
+check(($probe->state()['records']['customizer']['template'] ?? '') === 'example-theme', 'The source template is saved outside the data-record offset.');
+// Changing the source after preparation cannot rewrite the saved session's theme identity.
+file_put_contents($customizerPath, serialize(['template' => 'other-theme', 'mods' => ['wrong' => true]]));
+foreach ([0, 20] as $expectedOffset) {
+    $GLOBALS['active_template'] = 'other-theme';
+    $modsBefore = $GLOBALS['mods'] ?? [];
+    $optionsBefore = $GLOBALS['options'];
+    $processedBefore = $last->data['processed'];
+    $failed = batchRequest(new BatchProbe($config), ['session' => $last->data['session']]);
+    check($failed->status === 500 && strpos($failed->data['error'], 'active theme') !== false, 'A resumed Customizer batch rejects a changed active template.');
+    check($failed->data['offset'] === $expectedOffset && $failed->data['processed'] === $processedBefore, 'A theme mismatch never advances progress or counts a record as failed.');
+    check(($GLOBALS['mods'] ?? []) === $modsBefore && get_option('review_customizer_option') === ($optionsBefore['review_customizer_option'] ?? false), 'A mismatched batch writes neither mods nor Customizer options.');
+    $GLOBALS['active_template'] = 'example-theme';
+    $last = batchRequest(new BatchProbe($config), ['session' => $failed->data['session']]);
+    check($last->status === 200, 'Switching back resumes the saved Customizer records.');
+}
+$last = batchFinish(new BatchProbe($config), $last);
+check($last->data['counts'] === ['successful' => 22, 'skipped' => 0, 'failed' => 0], 'Theme-switch recovery preserves all record counts.');
+check($GLOBALS['mods']['review_mod_21'] === 21 && get_option('review_customizer_option') === 'Imported option', 'Recovery applies the original prepared Customizer records.');
+unset($GLOBALS['active_template']);
+
 // All stages exceed the limit, including skipped widgets and one failed post.
 $GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = [];
 $GLOBALS['fail_post'] = 21;

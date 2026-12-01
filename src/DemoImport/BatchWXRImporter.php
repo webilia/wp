@@ -33,6 +33,24 @@ class BatchWXRImporter extends WXRImporter
     }
 
     /**
+     * Keep the native prefilled GUID semantics without loading the complete posts table.
+     * @param array<mixed> $data
+     * @return int|false
+     */
+    protected function post_exists($data)
+    {
+        $key = $data['guid'];
+        if (isset($this->exists['post'][$key])) return $this->exists['post'][$key] ?: false;
+        global $wpdb;
+        $id = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT ID FROM {$wpdb->posts} WHERE BINARY guid = %s ORDER BY ID DESC LIMIT 1",
+            htmlentities($key)
+        ));
+        $this->exists['post'][$key] = $id;
+        return $id ?: false;
+    }
+
+    /**
      * Validate before mutations, then stream once into seekable records. Headers are separate.
      * @param string $file
      * @param resource $stream

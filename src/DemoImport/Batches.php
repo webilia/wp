@@ -182,8 +182,12 @@ trait Batches
         if ($data['stage'] === 'finalize') return $this->finish_batch_session($data);
 
         $stage = $data['stage'];
-        $importer = $this->batch_importer($data['wxr'] ?? []);
         $records = $data['records'][$stage];
+        if ($stage === 'customizer' && !empty($data['files']['customizer'])
+            && ($records['template'] ?? '') !== get_template())
+            return $this->batch_error($data, new \WP_Error('customizer_theme',
+                __('Customizer file does not match the active theme.', $this->text_domain())));
+        $importer = $this->batch_importer($data['wxr'] ?? []);
         $stream = @fopen($records['path'], 'rb');
         if (!$stream)
             return $this->batch_error($data, new \WP_Error('records_missing',
@@ -290,6 +294,7 @@ trait Batches
             $this->set_import_data($data);
             $stream = fopen($path, 'wb');
             if (!$stream) throw new \RuntimeException('Could not open import records.');
+            $headers = [];
             try
             {
                 if ($stage === 'content')
@@ -300,7 +305,7 @@ trait Batches
                 }
                 else
                 {
-                    $records = $this->prepare_other_records($stage, $data['files']);
+                    $records = $this->prepare_other_records($stage, $data['files'], $headers);
                     if (is_wp_error($records)) return $records;
                     $total = count($records);
                     foreach ($records as $record) RecordFile::append($stream, $record);
@@ -310,7 +315,7 @@ trait Batches
             }
             finally { fclose($stream); }
 
-            $data['records'][$stage] = ['path' => $path, 'total' => $total];
+            $data['records'][$stage] = ['path' => $path, 'total' => $total] + $headers;
             $this->set_import_data($data);
         }
 
@@ -322,9 +327,10 @@ trait Batches
     /**
      * @param string $stage
      * @param array<mixed> $files
+     * @param array<mixed> $headers
      * @return array<mixed>|\WP_Error
      */
-    protected function prepare_other_records(string $stage, array $files)
+    protected function prepare_other_records(string $stage, array $files, array &$headers = [])
     {
         $records = [];
         if ($stage === 'settings')
@@ -364,6 +370,7 @@ trait Batches
             return new \WP_Error('customizer_invalid', __('Customizer data format is invalid.', $this->text_domain()));
         if ((string) $customizer['template'] !== get_template())
             return new \WP_Error('customizer_theme', __('Customizer file does not match the active theme.', $this->text_domain()));
+        $headers['template'] = (string) $customizer['template'];
         foreach ($customizer['mods'] as $key => $value) $records[] = ['type' => 'mod', 'key' => $key, 'value' => $value];
         foreach (is_array($customizer['options'] ?? null) ? $customizer['options'] : [] as $key => $value)
             $records[] = ['type' => 'option', 'key' => $key, 'value' => $value];

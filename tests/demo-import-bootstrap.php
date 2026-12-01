@@ -1,6 +1,21 @@
 <?php
 require_once __DIR__ . '/theme-tools-bootstrap.php';
 
+class DemoImportDatabase extends ThemeToolsLockDatabase {
+    public $posts = 'wp_posts';
+    public function get_var($query) {
+        [$sql, $args] = json_decode($query, true);
+        if (strpos($sql, 'SELECT ID FROM ' . $this->posts . ' WHERE BINARY guid = %s') === 0) {
+            $GLOBALS['guid_lookups'][] = $args[0];
+            foreach (array_reverse($GLOBALS['imported_posts'] ?? [], true) as $id => $post)
+                if ($post['guid'] === $args[0]) return (string) $id;
+            return null;
+        }
+        return parent::get_var($query);
+    }
+}
+$GLOBALS['wpdb'] = new DemoImportDatabase();
+
 // Core API doubles used by the real WXR parser and processor in batch regressions.
 function remove_filter($hook, $callback, $priority = 10) {
     foreach ($GLOBALS['hooks'][$hook] ?? [] as $key => $entry)
@@ -26,6 +41,7 @@ function wp_insert_post($post, $error = false) {
     $GLOBALS['insert_attempts'][] = $post['import_id'];
     if (($GLOBALS['fail_post'] ?? null) === (int) $post['import_id']) return new WP_Error('insert_failed', 'Fixture insertion failed.');
     $id = 1000 + (int) $post['import_id'];
+    $post['guid'] = htmlentities($post['guid']);
     $GLOBALS['imported_posts'][$id] = $post;
     return $id;
 }

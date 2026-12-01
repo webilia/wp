@@ -82,7 +82,7 @@ function is_customize_preview() { return $GLOBALS['customizer']; }
 function doing_action($action) { return ($GLOBALS['doing'] ?? '') === $action; }
 function admin_url($path = '') { return 'https://site.test/wp-admin/' . $path; }
 function home_url($path = '') { return 'https://site.test/' . $path; }
-function get_template() { return 'example-theme'; }
+function get_template() { return $GLOBALS['active_template'] ?? 'example-theme'; }
 function set_theme_mod($key, $value) { $GLOBALS['mods'][$key] = $value; }
 function get_current_user_id() { return $GLOBALS['current_user_id'] ?? 4; }
 function get_temp_dir() { return sys_get_temp_dir() . '/'; }

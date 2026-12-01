@@ -116,10 +116,14 @@ filter names are `wdi/demos` and `wdi/plugins`. Public `wdi/*` hooks and callbac
 order remain unchanged. Plugin resolution uses `plugins_for_demo` when configured, otherwise
 the demo's inline `plugins` list, otherwise the global plugin list. Product-specific imports and theme setup stay in the supplied callbacks.
 
-WXR imports fetch attachments and keep the current user as the default author. Widget JSON keeps
+WXR imports fetch attachments and keep the current user as the default author.
+GUID-based duplicate detection uses cached, on-demand lookups so editing a previously imported
+post does not make a later import insert it again. Widget JSON keeps
 sidebar assignments; unknown sidebars use inactive widgets. Customizer files remain serialized
 arrays of `template`, `mods`, and optional `options`, with object deserialization disabled and an
-active-theme match required. Plugin installation/activation retains its extra WordPress
+active-theme match required. The source template is saved with the prepared Customizer records
+and checked before every batch, including Resume; a mismatch leaves progress and settings intact
+until the original theme is active again. Plugin installation/activation retains its extra WordPress
 capability checks. Downloaded files are retained for recovery and removed on completion or Discard; configured local
 source files are not deleted. Nonempty configured local paths must be readable files; missing
 files fail preparation rather than silently skipping a stage. Omitted optional files remain supported.
