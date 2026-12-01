@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/theme-tools-bootstrap.php';
+require __DIR__ . '/demo-import-bootstrap.php';
 require __DIR__ . '/theme-tools-lock-probe.php';
 
 $db = $GLOBALS['wpdb'];
@@ -56,8 +56,8 @@ $a = new ImportLockProbe(importLockConfig($demo)); $a->now = 1000;
 $a->claim('safe-crash'); unset($state['in_progress']); $a->saveState($state);
 $db->disconnect(); importLockMemory([]); $GLOBALS['transients'] = [];
 $recovery = new ImportLockProbe(importLockConfig($demo)); $recovery->now = 2000;
-check(response([$recovery, 'ajax_import_demo_data'])->data['status'] === 'afterAllImportAJAX', 'Known completed checkpoints can resume after a crash.');
-check($recovery->contentCalls === 0 && $recovery->widgetCalls === 1, 'Recovery skips completed content and runs only the not-yet-started stage.');
+check(response([$recovery, 'ajax_import_demo_data'])->status === 409, 'Legacy stage checkpoints require inspection before switching to record offsets.');
+check($recovery->contentCalls === 0 && $recovery->widgetCalls === 0, 'Legacy checkpoints cannot silently duplicate already imported records.');
 $recovery->clearState();
 foreach ([json_encode(['token' => 'lost', 'expires' => 999]), 'legacy-permanent-token'] as $record) {
     ThemeToolsLockDatabase::$rows[$key] = $record;
@@ -78,7 +78,7 @@ importLockMemory([]); ThemeToolsLockDatabase::$rows = []; $a->clearState();
 $config = importLockConfig();
 $config['callbacks']['before_content_import'] = static function () use ($db) { $db->disconnect(); };
 $lostSession = new ImportLockProbe($config);
-check(response([$lostSession, 'ajax_import_demo_data'])->status === 409 && $lostSession->contentCalls === 0, 'Losing the guard during a callback stops before importing content.');
-check($lostSession->state()['in_progress'] === 'content', 'Session loss preserves the uncertain stage for manual recovery.');
+check(response([$lostSession, 'ajax_import_demo_data'])->status === 500 && $lostSession->contentCalls === 0, 'Losing the guard during a callback stops before importing content.');
+check($lostSession->state()['in_progress'] === 'content_start', 'Session loss preserves the uncertain stage for manual recovery.');
 ThemeToolsLockDatabase::$rows = []; $lostSession->clearState();
 echo "Import lock reliability checks passed.\n";

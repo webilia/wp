@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/theme-tools-bootstrap.php';
+require __DIR__ . '/demo-import-bootstrap.php';
 use Webilia\WP\DemoImport\Bootstrap;
 use Webilia\WP\SettingsPanel\Boot;
 use Webilia\WP\SettingsPanel\Panel;
@@ -99,13 +99,14 @@ $_POST['selected'] = 99;
 check(response([$probe, 'ajax_import_demo_data'])->status === 400, 'Unknown demo rejected.');
 $_POST['selected'] = 0;
 $probe->set_config(['callbacks' => ['before_content_import' => function () use ($probe) { $probe->events[] = 'before_content'; }, 'before_widgets_import' => function () use ($probe) { $probe->events[] = 'before_widgets'; }, 'after_import' => function () use ($probe) { $probe->events[] = 'after'; }]]);
-check(response([$probe, 'ajax_import_demo_data'])->data['status'] === 'afterAllImportAJAX', 'AJAX progress contract retained.');
+for ($batch = 0; $batch < 4; $batch++) $last = response([$probe, 'ajax_import_demo_data']);
+check($last->data['status'] === 'afterAllImportAJAX', 'AJAX progress contract retained after all record stages.');
 check(isset($GLOBALS['transients'][$probe->stateKey()]), 'Import state persists until finalization.');
 response([$probe, 'ajax_after_import_data']);
-check($probe->events === ['before_content', 'content', 'before_widgets', 'after'], 'Callbacks retain lifecycle order.');
+check($probe->events === ['before_content', 'before_widgets', 'after'], 'Callbacks retain lifecycle order.');
 check(!isset($GLOBALS['transients'][$probe->stateKey()]), 'Completed state removed.');
-$probe->failContent = true;
-check(response([$probe, 'ajax_import_demo_data'])->status === 500 && !isset($GLOBALS['transients'][$probe->stateKey()]), 'Failed content import clears state.');
+$_POST = ['security' => 'webilia-wp-demo-ajax-verification'];
+check(response([$probe, 'ajax_after_import_data'])->status === 409, 'Finalization requires a pending session.');
 check(is_wp_error($probe->widgets(__DIR__ . '/fixtures/theme-tools/invalid.json')), 'Invalid widget JSON rejected.');
 $GLOBALS['wp_registered_sidebars'] = ['sidebar' => []];
 $GLOBALS['wp_registered_widget_controls'] = [['id_base' => 'text', 'name' => 'Text']];
@@ -142,7 +143,7 @@ check($info->version === '1.2' && $info->title === 'Fixture site', 'Bundled WXR 
 check(!class_exists('AwesomeMotive\\WPContentImporter2\\WXRImporter', false), 'Legacy importer namespace remains unclaimed.');
 $_GET['page'] = 'demos'; $GLOBALS['scripts'] = []; $boot->assets();
 check(isset($GLOBALS['scripts']['webilia-wp-demo-import']) && !isset($GLOBALS['scripts']['webilia-demo-import']), 'Importer asset handles isolated.');
-check($GLOBALS['scripts']['webilia-wp-demo-import']['url'] === 'https://cdn.test/ui/dist/wordpress/js/demo-import.js', 'Demo adapter JS is served by UI.');
+check($GLOBALS['scripts']['webilia-wp-demo-import']['url'] === 'https://site.test/vendor/wp/assets/js/demo-import.js', 'Batch transport adapter is served by WP.');
 check($GLOBALS['styles']['webilia-wp-demo-import']['url'] === 'https://cdn.test/ui/dist/wordpress/css/demo-import.css', 'Demo adapter CSS is served by UI.');
 ob_start(); $boot->admin_page(); $html = ob_get_clean();
 check(strpos($html, 'webilia_wp_demo_start_import') !== false && strpos($html, 'js-wui-di-page') !== false, 'WP controller renders shared demo view.');

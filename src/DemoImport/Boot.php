@@ -3,6 +3,7 @@ namespace Webilia\WP\DemoImport;
 
 class Boot extends Base
 {
+    use Batches;
     /** @var boolean */
     private static $ran = false;
     /** @var string */
@@ -47,6 +48,8 @@ class Boot extends Base
         add_action('admin_post_webilia_wp_demo_start_import', [$this, 'start_import']);
         add_action('wp_ajax_webilia_wp_demo_install_plugin', [$this, 'ajax_install_plugin']);
         add_action('wp_ajax_webilia_wp_demo_import_demo_data', [$this, 'ajax_import_demo_data']);
+        add_action('wp_ajax_webilia_wp_demo_import_status', [$this, 'ajax_import_status']);
+        add_action('wp_ajax_webilia_wp_demo_discard_import', [$this, 'ajax_discard_import']);
         add_action('wp_ajax_webilia_wp_demo_import_customizer_data', [$this, 'ajax_import_customizer_data']);
         add_action('wp_ajax_webilia_wp_demo_after_import_data', [$this, 'ajax_after_import_data']);
         add_filter('admin_body_class', [$this, 'admin_body_class']);
@@ -319,135 +322,7 @@ class Boot extends Base
      */
     public function ajax_import_demo_data(): void
     {
-        $this->verify_ajax_call();
-
-        $selected_index = isset($_POST['selected']) ? absint($_POST['selected']) : 0;
-        $demos = $this->demo();
-        $selected = isset($demos[$selected_index]) && is_array($demos[$selected_index]) ? $demos[$selected_index] : [];
-
-        if (!$selected)
-        {
-            wp_send_json(['error' => esc_html__('Selected demo is invalid.', $this->text_domain())], 400);
-        }
-
-        $lock = 'webilia_wp_demo_import_lock_' . get_current_user_id();
-        $token = bin2hex(random_bytes(16));
-        if (!$this->claim_import_lock($lock, $token))
-        {
-            wp_send_json(['error' => __('An import request is already running.', $this->text_domain())], 409);
-        }
-
-        // Fatal errors/time limits still release the request lock and owned downloads.
-        register_shutdown_function(function () use ($lock, $token)
-        {
-            if (!$this->owns_import_lock($lock, $token)) return;
-            $data = $this->get_import_data();
-            if (isset($data['files'])) $this->cleanup_import_files($data['files']);
-            unset($data['files']);
-            $this->set_import_data($data);
-            $this->release_import_lock($lock, $token);
-        });
-        try
-        {
-            $result = $this->run_ajax_main_import($selected, $demos);
-        }
-        catch (\Throwable $error)
-        {
-            if ($this->owns_import_lock($lock, $token))
-            {
-                $data = $this->get_import_data();
-                if (isset($data['files'])) $this->cleanup_import_files($data['files']);
-                unset($data['files']);
-                $this->set_import_data($data);
-            }
-
-            $result = new \WP_Error('webilia_wp_demo_interrupted',
-                __('An import stage was interrupted. Check the partial import before restarting.', $this->text_domain()));
-        }
-        finally
-        {
-            $this->release_import_lock($lock, $token);
-        }
-
-        if (is_wp_error($result))
-        {
-            $status = $result->get_error_code() === 'webilia_wp_demo_interrupted' ? 409 : 500;
-            wp_send_json(['error' => $result->get_error_message()], $status);
-        }
-
-        wp_send_json($result);
-    }
-
-    /**
-     * Persist stage checkpoints before non-idempotent callbacks/imports.
-     * @param array<mixed> $selected
-     * @param array<mixed> $demos
-     * @return mixed
-     */
-    protected function run_ajax_main_import(array $selected, array $demos)
-    {
-        $signature = hash('sha256', serialize($selected));
-        $data = $this->get_import_data();
-        if ($this->recovered_import_lock && !$data)
-        {
-            // A killed worker may have mutated content after its transient expired.
-            $data = ['in_progress' => 'unknown'];
-            $this->set_import_data($data);
-        }
-
-        if (!empty($data['in_progress']))
-        {
-            return new \WP_Error('webilia_wp_demo_interrupted',
-                __('The previous import stage was interrupted. Check the partial import before restarting.', $this->text_domain()));
-        }
-
-        if (($data['signature'] ?? '') !== $signature)
-        {
-            $this->clear_import_data();
-            $data = ['signature' => $signature, 'selected' => $selected, 'demos' => $demos, 'steps' => []];
-            $this->set_import_data($data);
-        }
-
-        if (isset($data['main_response'])) return $data['main_response'];
-        $files = $data['files'] ?? $this->prepare_import_files($selected);
-        if (is_wp_error($files)) return $files;
-        $data['files'] = $files;
-        $this->set_import_data($data);
-        foreach (['content', 'widgets', 'settings'] as $stage)
-        {
-            if (!empty($data['steps'][$stage])) continue;
-            $data['in_progress'] = $stage;
-            $this->set_import_data($data);
-            if ($stage === 'content')
-            {
-                $this->before_content_import($selected);
-                $this->refresh_active_import_lock();
-                $result = $this->import_content_file((string) ($files['content'] ?? ''));
-            }
-            else if ($stage === 'widgets')
-            {
-                $this->before_widgets_import($selected);
-                $this->refresh_active_import_lock();
-                $result = $this->import_widgets_file((string) ($files['widgets'] ?? ''));
-            }
-            else $result = $this->import_wsp_data($files['wsp'] ?? []);
-            unset($data['in_progress']);
-            if (is_wp_error($result))
-            {
-                $this->cleanup_import_files($files);
-                unset($data['files']);
-                if (empty($data['steps'])) $this->clear_import_data();
-                else $this->set_import_data($data);
-                return $result;
-            }
-
-            $data['steps'][$stage] = true;
-            $this->set_import_data($data);
-        }
-
-        $data['main_response'] = ['status' => !empty($files['customizer']) ? 'customizerAJAX' : 'afterAllImportAJAX'];
-        $this->set_import_data($data);
-        return $data['main_response'];
+        $this->ajax_batch_request();
     }
 
     /** A session guard prevents a live worker's expired lease from being stolen.
@@ -559,33 +434,7 @@ class Boot extends Base
      */
     public function ajax_import_customizer_data(): void
     {
-        $this->verify_ajax_call();
-
-        $data = $this->get_import_data();
-        if (($data['main_response']['status'] ?? '') === 'afterAllImportAJAX')
-        {
-            wp_send_json(['status' => 'afterAllImportAJAX']);
-        }
-
-        $customizer_file = isset($data['files']['customizer']) ? (string) $data['files']['customizer'] : '';
-        if (($data['main_response']['status'] ?? '') !== 'customizerAJAX' || $customizer_file === '')
-        {
-            wp_send_json(['error' => __('Import preparation is missing or expired. Resume the main import step before continuing.',
-                $this->text_domain())], 409);
-        }
-
-        $result = $this->import_customizer_file($customizer_file);
-        if (is_wp_error($result))
-        {
-            $this->cleanup_import_files($data['files'] ?? []);
-            unset($data['files'], $data['main_response']);
-            $this->set_import_data($data);
-            wp_send_json(['error' => $result->get_error_message()], 500);
-        }
-
-        $data['main_response'] = ['status' => 'afterAllImportAJAX'];
-        $this->set_import_data($data);
-        wp_send_json(['status' => 'afterAllImportAJAX']);
+        $this->ajax_batch_request('customizer');
     }
 
     /**
@@ -596,28 +445,7 @@ class Boot extends Base
      */
     public function ajax_after_import_data(): void
     {
-        $this->verify_ajax_call();
-
-        $data = $this->get_import_data();
-        $selected = isset($data['selected']) && is_array($data['selected']) ? $data['selected'] : [];
-        if (!$selected || ($data['main_response']['status'] ?? '') !== 'afterAllImportAJAX')
-        {
-            wp_send_json(['error' => __('Import is not ready to finish. Resume the import before continuing.', $this->text_domain())], 409);
-        }
-
-        $this->after_import($selected);
-        $this->clear_import_data();
-
-        $title = esc_html__('Import Complete!', $this->text_domain());
-        $subtitle = '<p>' . esc_html__('Congrats, your demo was imported successfully. You can now begin editing your site.',
-            $this->text_domain()) . '</p>';
-        $message = '<p>' . esc_html__('Demo data imported successfully.', $this->text_domain()) . '</p>';
-
-        wp_send_json([
-            'title' => $title,
-            'subtitle' => $subtitle,
-            'message' => $message,
-        ]);
+        $this->ajax_batch_request('finish');
     }
 
     /**
@@ -788,6 +616,7 @@ class Boot extends Base
     {
         $data = $this->get_import_data();
         if (isset($data['files']) && is_array($data['files'])) $this->cleanup_import_files($data['files']);
+        $this->cleanup_import_files(['temporary' => $data['preparing_temporary'] ?? []]);
         delete_transient($this->import_data_transient_key());
         delete_option($this->import_data_transient_key() . '_checkpoint');
     }
@@ -926,6 +755,14 @@ class Boot extends Base
 
         if (is_wp_error($path)) return $path;
         $this->temporary_files[] = $path;
+        if ($this->active_import_lock !== null)
+        {
+            // A worker can stop during preparation, before the complete file manifest exists.
+            $data = $this->get_import_data();
+            $data['preparing_temporary'] = $this->temporary_files;
+            $this->set_import_data($data);
+        }
+
         return $path;
     }
 
@@ -1016,59 +853,68 @@ class Boot extends Base
             return new \WP_Error('webilia_wp_demo_widgets_invalid', esc_html__('Widgets file format is invalid.', $this->text_domain()));
         }
 
-        global $wp_registered_sidebars;
-        $available_widgets = $this->available_widgets();
-
         foreach ($data as $sidebar_id => $widgets)
         {
-            if ($sidebar_id === 'wp_inactive_widgets') continue;
-            $use_sidebar_id = isset($wp_registered_sidebars[$sidebar_id]) ? $sidebar_id : 'wp_inactive_widgets';
             if (!is_object($widgets)) continue;
-
             foreach ($widgets as $widget_instance_id => $widget)
-            {
-                $id_base = preg_replace('/-[0-9]+$/', '', (string) $widget_instance_id);
-                if ($id_base === '' || !isset($available_widgets[$id_base])) continue;
-
-                $widget_array = json_decode(json_encode($widget), true);
-                if (!is_array($widget_array)) continue;
-
-                $single_widget_instances = get_option('widget_' . $id_base);
-                if (!is_array($single_widget_instances)) $single_widget_instances = ['_multiwidget' => 1];
-
-                $single_widget_instances[] = $widget_array;
-                end($single_widget_instances);
-                $new_instance_id_number = key($single_widget_instances);
-                if ($new_instance_id_number === 0 || $new_instance_id_number === '0')
-                {
-                    $new_instance_id_number = 1;
-                    $single_widget_instances[$new_instance_id_number] = $single_widget_instances[0];
-                    unset($single_widget_instances[0]);
-                }
-
-                if (isset($single_widget_instances['_multiwidget']))
-                {
-                    $multiwidget = $single_widget_instances['_multiwidget'];
-                    unset($single_widget_instances['_multiwidget']);
-                    $single_widget_instances['_multiwidget'] = $multiwidget;
-                }
-
-                update_option('widget_' . $id_base, $single_widget_instances);
-
-                $sidebars_widgets = get_option('sidebars_widgets');
-                if (!is_array($sidebars_widgets)) $sidebars_widgets = [];
-
-                $new_instance_id = $id_base . '-' . $new_instance_id_number;
-                if (!isset($sidebars_widgets[$use_sidebar_id]) || !is_array($sidebars_widgets[$use_sidebar_id]))
-                {
-                    $sidebars_widgets[$use_sidebar_id] = [];
-                }
-
-                $sidebars_widgets[$use_sidebar_id][] = $new_instance_id;
-                update_option('sidebars_widgets', $sidebars_widgets);
-            }
+                $this->import_widget_record($sidebar_id, (string) $widget_instance_id, $widget);
         }
 
+        return null;
+    }
+
+    /**
+     * Import one widget using the native sidebar fallback and instance numbering.
+     * @param string $sidebar_id
+     * @param string $widget_instance_id
+     * @param mixed $widget
+     * @return null|false
+     */
+    protected function import_widget_record(string $sidebar_id, string $widget_instance_id, $widget)
+    {
+        if ($sidebar_id === 'wp_inactive_widgets') return false;
+        global $wp_registered_sidebars;
+        $available_widgets = $this->available_widgets();
+        $use_sidebar_id = isset($wp_registered_sidebars[$sidebar_id]) ? $sidebar_id : 'wp_inactive_widgets';
+        $id_base = preg_replace('/-[0-9]+$/', '', (string) $widget_instance_id);
+        if ($id_base === '' || !isset($available_widgets[$id_base])) return false;
+
+        $widget_array = is_array($widget) ? $widget : json_decode(json_encode($widget), true);
+        if (!is_array($widget_array)) return false;
+
+        $single_widget_instances = get_option('widget_' . $id_base);
+        if (!is_array($single_widget_instances)) $single_widget_instances = ['_multiwidget' => 1];
+
+        $single_widget_instances[] = $widget_array;
+        end($single_widget_instances);
+        $new_instance_id_number = key($single_widget_instances);
+        if ($new_instance_id_number === 0 || $new_instance_id_number === '0')
+        {
+            $new_instance_id_number = 1;
+            $single_widget_instances[$new_instance_id_number] = $single_widget_instances[0];
+            unset($single_widget_instances[0]);
+        }
+
+        if (isset($single_widget_instances['_multiwidget']))
+        {
+            $multiwidget = $single_widget_instances['_multiwidget'];
+            unset($single_widget_instances['_multiwidget']);
+            $single_widget_instances['_multiwidget'] = $multiwidget;
+        }
+
+        update_option('widget_' . $id_base, $single_widget_instances);
+
+        $sidebars_widgets = get_option('sidebars_widgets');
+        if (!is_array($sidebars_widgets)) $sidebars_widgets = [];
+
+        $new_instance_id = $id_base . '-' . $new_instance_id_number;
+        if (!isset($sidebars_widgets[$use_sidebar_id]) || !is_array($sidebars_widgets[$use_sidebar_id]))
+        {
+            $sidebars_widgets[$use_sidebar_id] = [];
+        }
+
+        $sidebars_widgets[$use_sidebar_id][] = $new_instance_id;
+        update_option('sidebars_widgets', $sidebars_widgets);
         return null;
     }
 
@@ -1203,8 +1049,8 @@ class Boot extends Base
         wp_enqueue_style('webilia-wp-demo-import', $ui_url . '/dist/wordpress/css/demo-import.css',
             ['webilia-ui-v1-demo-import'], \Webilia\UI\Version::VALUE);
         $handle = 'webilia-wp-demo-import';
-        wp_enqueue_script($handle, $ui_url . '/dist/wordpress/js/demo-import.js', ['jquery', 'webilia-ui-v1-demo-import'],
-            \Webilia\UI\Version::VALUE, true);
+        wp_enqueue_script($handle, rtrim($this->base_url, '/') . '/assets/js/demo-import.js', ['jquery', 'webilia-ui-v1-demo-import'],
+            \Webilia\WP\Version::VALUE, true);
         wp_localize_script($handle, 'webiliaWPImportLabels', $this->js_translations());
         foreach (['styles' => 'wp_enqueue_style', 'scripts' => 'wp_enqueue_script'] as $key => $enqueue)
         {
@@ -1545,6 +1391,18 @@ class Boot extends Base
     protected function js_translations(): array
     {
         return [
+            'resume' => esc_html__('Resume', $this->text_domain()),
+            'discard' => esc_html__('Discard', $this->text_domain()),
+            'batch_stage_prepare' => __('Preparing files', $this->text_domain()),
+            'batch_stage_content' => __('Content', $this->text_domain()),
+            'batch_stage_widgets' => __('Widgets', $this->text_domain()),
+            'batch_stage_settings' => __('Settings', $this->text_domain()),
+            'batch_stage_customizer' => __('Customizer', $this->text_domain()),
+            'batch_stage_finalize' => __('Finalizing', $this->text_domain()),
+            'progress' => __('%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.', $this->text_domain()),
+            'pending' => __('A demo import is pending.', $this->text_domain()),
+            'discarded' => __('Pending import discarded. Previously imported content was kept.', $this->text_domain()),
+            'error_connection' => __('The request failed. Check your connection and server logs, then Resume.', $this->text_domain()),
             'status_active' => esc_html__('Active', $this->text_domain()),
             'status_installed' => esc_html__('Installed', $this->text_domain()),
             'status_missing' => esc_html__('Not installed', $this->text_domain()),

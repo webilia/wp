@@ -822,7 +822,7 @@ class WXRImporter extends \WP_Importer {
 				$data['post_title'],
 				$data['post_type']
 			) );
-			return false;
+			return new WP_Error( 'wxr_importer.invalid_post_type', sprintf( __( 'Invalid post type: %s', 'wordpress-importer' ), $data['post_type'] ) );
 		}
 
 		$post_exists = $this->post_exists( $data );
@@ -936,7 +936,7 @@ class WXRImporter extends \WP_Importer {
 			 * @param array $terms Raw term data, already processed.
 			 */
 			do_action( 'wxr_importer.process_failed.post', $post_id, $data, $meta, $comments, $terms );
-			return false;
+			return $post_id;
 		}
 
 		// Ensure stickiness is handled correctly too
@@ -1653,7 +1653,7 @@ class WXRImporter extends \WP_Importer {
 			 * @param array $userdata Raw data imported for the user.
 			 */
 			do_action( 'wxr_importer.process_failed.user', $user_id, $userdata );
-			return false;
+			return $user_id;
 		}
 
 		if ( $original_id ) {
@@ -1846,7 +1846,7 @@ class WXRImporter extends \WP_Importer {
 			 * @param array $meta Meta data supplied for the term.
 			 */
 			do_action( 'wxr_importer.process_failed.term', $result, $data, $meta );
-			return false;
+			return $result;
 		}
 
 		$term_id = $result['term_id'];

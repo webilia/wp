@@ -1,0 +1,167 @@
+<?php
+require __DIR__ . '/demo-import-bootstrap.php';
+
+class BatchProbe extends \Webilia\WP\DemoImport\Boot {
+    public function state() { return $this->get_import_data(); }
+    public function save($data) { $this->set_import_data($data); }
+}
+function batchFile($contents) {
+    $path = tempnam(sys_get_temp_dir(), 'batch-test-');
+    file_put_contents($path, $contents);
+    $GLOBALS['batch_fixtures'][] = $path;
+    return $path;
+}
+register_shutdown_function(static function () {
+    foreach ($GLOBALS['batch_fixtures'] ?? [] as $path) if (is_file($path)) unlink($path);
+});
+function batchXML($count, $compact = false, $featured = false) {
+    $xml = '<rss xmlns:wp="http://wordpress.org/export/1.2/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>';
+    $xml .= '<title>Header</title><wp:wxr_version>1.2</wp:wxr_version><wp:base_site_url>https://old.test</wp:base_site_url>';
+    for ($i = 1; $i <= $count; $i++) {
+        $xml .= '<item><title>Record ' . $i . '</title><guid>https://old.test/' . $i . '</guid><content:encoded>Content</content:encoded><dc:creator></dc:creator><wp:post_id>' . $i . '</wp:post_id><wp:post_type>post</wp:post_type><wp:post_date>2020-01-01 00:00:00</wp:post_date><wp:is_sticky>0</wp:is_sticky>';
+        if ($featured && $i === 1) $xml .= '<wp:postmeta><wp:meta_key>_thumbnail_id</wp:meta_key><wp:meta_value>41</wp:meta_value></wp:postmeta>';
+        $xml .= '</item>' . ($compact ? '' : "\n");
+    }
+    return $xml . '</channel></rss>';
+}
+function batchConfig($demo, &$events) {
+    return ['base_url' => 'https://site.test/wp/', 'ui_url' => 'https://site.test/ui/', 'callbacks' => [
+        'demos' => static function () use ($demo) { return [$demo]; },
+        'before_content_import' => static function () use (&$events) { $events[] = 'content'; },
+        'before_widgets_import' => static function () use (&$events) { $events[] = 'widgets'; },
+        'after_import' => static function () use (&$events) { $events[] = 'after'; },
+    ]];
+}
+function batchRequest($probe, $payload = []) {
+    $_POST = $payload + ['security' => 'webilia-wp-demo-ajax-verification', 'selected' => 0];
+    return response([$probe, 'ajax_import_demo_data']);
+}
+function batchFinish($probe, $last = null) {
+    for ($i = 0; $i < 100; $i++) {
+        $last = batchRequest($probe, $last && !empty($last->data['session']) ? ['session' => $last->data['session']] : []);
+        check($last->status === 200, 'Batch succeeds: ' . json_encode($last->data));
+        if ($last->data['status'] === 'completed') return $last;
+    }
+    throw new RuntimeException('Import did not complete.');
+}
+$start = $end = 0;
+add_action('import_start', static function () use (&$start) { $start++; });
+add_action('import_end', static function () use (&$end) { $end++; });
+foreach ([false, true] as $compact) foreach ([0, 1, 19, 20, 21, 40, 41] as $count) {
+    $GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = [];
+    $events = [];
+    $path = batchFile(batchXML($count, $compact, true));
+    $config = batchConfig(['key' => 'boundary', 'local_import_file' => $path], $events);
+    $probe = new BatchProbe($config);
+    $first = batchRequest($probe);
+    check($first->status === 200, 'First batch succeeds: ' . json_encode($first->data));
+    check($first->data['processed'] === min(20, $count), 'Headers do not count as data records.');
+    check($first->data['offset'] === ($count > 20 ? 20 : 0), 'Offset resets only after the stage completes.');
+    check($first->data['stage'] === ($count > 20 ? 'content' : 'widgets'), 'A stage finishes before advancing.');
+    $spools = $probe->state()['files']['temporary'];
+    // Drop the transient and reconstruct the controller, as on a new PHP request or page reload.
+    $GLOBALS['transients'] = [];
+    $probe = new BatchProbe($config);
+    $last = batchFinish($probe, $first);
+    check(count($GLOBALS['imported_posts']) === $count && count($GLOBALS['insert_attempts']) === $count, 'Each valid record is inserted exactly once.');
+    check($last->data['processed'] === $count && $last->data['total'] === $count, 'Final totals equal the data record count.');
+    check($last->data['counts'] === ['successful' => $count, 'skipped' => 0, 'failed' => 0], 'Successful/skipped/failed counts remain accurate.');
+    check($events === ['content', 'widgets', 'after'] && $probe->state() === [], 'Lifecycle hooks run once and the session is removed.');
+    foreach ($spools as $spool) check(!is_file($spool), 'Completion removes generated files.');
+    check(is_file($path), 'Configured local files survive completion.');
+    check(batchRequest($probe, ['session' => $last->data['session']])->data === $last->data, 'A lost completion response does not rerun hooks.');
+    if ($count === 41) check($GLOBALS['post_meta'][1001]['_thumbnail_id'] === 1041, 'Cross-batch featured image mappings survive requests.');
+    check(!$GLOBALS['suspend_cache'] && !$GLOBALS['defer_terms'] && !$GLOBALS['defer_comments'], 'Core deferrals are restored between requests.');
+}
+check($start === 14 && $end === 14, 'Core import hooks run once per import.');
+
+// Channel-level authors/terms are data, while version/base-URL headers remain separate.
+$GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = [];
+$events = [];
+$author = '<wp:author><wp:author_id>1</wp:author_id><wp:author_login>writer</wp:author_login></wp:author>';
+$term = '<wp:term><wp:term_id>8</wp:term_id><wp:term_taxonomy>category</wp:term_taxonomy><wp:term_slug>category</wp:term_slug><wp:term_name>Category</wp:term_name></wp:term>';
+$xml = batchXML(41, true);
+$xml = str_replace('<item><title>Record 20</title>', $author . $term . '<item><title>Record 20</title>', $xml);
+add_filter('wxr_importer.pre_process.term', '__return_false');
+$config = batchConfig(['key' => 'headers', 'local_import_file' => batchFile($xml)], $events);
+$probe = new BatchProbe($config);
+$first = batchRequest($probe);
+check($first->data['offset'] === 20 && $first->data['counts']['skipped'] === 1, 'An author at the batch boundary counts once as a skipped record.');
+check($probe->state()['wxr']['version'] === '1.2' && $probe->state()['wxr']['base_url'] === 'https://old.test', 'WXR headers are saved separately.');
+$last = batchFinish(new BatchProbe($config), $first);
+check($last->data['processed'] === 43 && $last->data['counts'] === ['successful' => 41, 'skipped' => 2, 'failed' => 0], 'Authors, terms and posts share a precise data offset.');
+check(count($GLOBALS['insert_attempts']) === 41, 'Adjacent author/term nodes never skip or repeat a valid post.');
+remove_filter('wxr_importer.pre_process.term', '__return_false');
+
+// All stages exceed the limit, including skipped widgets and one failed post.
+$GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = [];
+$GLOBALS['fail_post'] = 21;
+$events = [];
+$widgets = [];
+for ($i = 1; $i <= 41; $i++) $widgets['text-' . $i] = ['title' => 'Widget ' . $i];
+$widgets['unknown-42'] = ['title' => 'Unavailable widget'];
+$mods = [];
+for ($i = 1; $i <= 41; $i++) $mods['mod_' . $i] = $i;
+$settings = [];
+for ($i = 1; $i <= 21; $i++) $settings[] = ['option_name' => 'settings_' . $i, 'file_url' => 'https://files.test/settings.json'];
+$GLOBALS['downloads']['https://files.test/settings.json'] = '{"setting":"value"}';
+$demo = ['key' => 'multi', 'local_import_file' => batchFile(batchXML(41)),
+    'local_import_widget_file' => batchFile(json_encode(['sidebar' => $widgets])),
+    'local_import_customizer_file' => batchFile(serialize(['template' => 'example-theme', 'mods' => $mods])), 'import_wsp' => $settings];
+$config = batchConfig($demo, $events);
+$GLOBALS['wp_registered_sidebars'] = ['sidebar' => []];
+$GLOBALS['wp_registered_widget_controls'] = [['id_base' => 'text', 'name' => 'Text']];
+$GLOBALS['options']['sidebars_widgets'] = [];
+add_filter('wxr_importer.pre_process.post', static function ($data) { return (int) $data['post_id'] === 20 ? false : $data; });
+$probe = new BatchProbe($config);
+$first = batchRequest($probe);
+check($first->data['counts'] === ['successful' => 19, 'skipped' => 1, 'failed' => 0] && $first->data['offset'] === 20, 'A skipped record advances the data offset.');
+$failed = batchRequest(new BatchProbe($config), ['selected' => 999, 'offset' => 0, 'batch_size' => 999]);
+check($failed->status === 500 && $failed->data['offset'] === 21 && $failed->data['counts']['failed'] === 1, 'Failures stop the batch and preserve accurate progress using the saved demo/size/offset.');
+check($failed->data['resumable'] && strpos($failed->data['error'], 'record 21') !== false, 'Failures are actionable and offer Resume.');
+$last = $failed;
+$previous = $last->data['processed'];
+$seen = [];
+while ($last->data['status'] !== 'completed') {
+    $last = batchRequest(new BatchProbe($config), ['session' => $last->data['session']]);
+    check($last->status === 200, 'Resumed stage succeeds.');
+    check($last->data['processed'] - $previous <= 20, 'Every request processes at most 20 records across all stages.');
+    $previous = $last->data['processed'];
+    $seen[$last->data['stage']] = true;
+}
+check($last->data['counts'] === ['successful' => 142, 'skipped' => 2, 'failed' => 1], 'All stage counts reconcile including skips and failures.');
+check($last->data['total'] === 145 && $last->data['processed'] === 145, 'All stage data totals reconcile.');
+check(count(get_option('sidebars_widgets')['sidebar']) === 41 && count($GLOBALS['imported_posts']) === 39, 'Resume never duplicates posts or widgets.');
+check(count(array_unique($GLOBALS['insert_attempts'])) === count($GLOBALS['insert_attempts']), 'Failed and successful records are never attempted twice.');
+check(isset($seen['settings'], $seen['customizer'], $seen['finalize']), 'Every stage completes in order.');
+check($events === ['content', 'widgets', 'after'], 'All callbacks still run once after resuming.');
+unset($GLOBALS['fail_post'], $GLOBALS['hooks']['wxr_importer.pre_process.post']);
+
+// User isolation, discard, permission checks, missing files, and uncertain interruption.
+$events = [];
+$config = batchConfig(['key' => 'discard', 'local_import_file' => batchFile(batchXML(41))], $events);
+$probe = new BatchProbe($config);
+$first = batchRequest($probe);
+$saved = $probe->state();
+$GLOBALS['current_user_id'] = 9;
+$_POST = ['security' => 'webilia-wp-demo-ajax-verification'];
+check(response([$probe, 'ajax_import_status'])->data === ['pending' => false], 'Pending sessions are scoped to the current user.');
+response([$probe, 'ajax_discard_import']);
+$GLOBALS['current_user_id'] = 4;
+check($probe->state() === $saved, 'Another user cannot discard this session.');
+$GLOBALS['capabilities']['manage_options'] = false;
+check(response([$probe, 'ajax_discard_import'])->status === 403, 'Discard enforces capabilities.');
+$GLOBALS['capabilities']['manage_options'] = true;
+$_POST = ['security' => 'invalid'];
+check(response([$probe, 'ajax_import_status'])->status === 403, 'Status enforces the AJAX nonce.');
+$_POST = ['security' => 'webilia-wp-demo-ajax-verification'];
+unlink($saved['records']['content']['path']);
+check(batchRequest($probe)->status === 500 && $probe->state()['offset'] === $saved['offset'], 'Missing spools fail without resetting progress.');
+$postCount = count($GLOBALS['imported_posts']);
+response([$probe, 'ajax_discard_import']);
+check($probe->state() === [] && count($GLOBALS['imported_posts']) === $postCount, 'Discard removes the session without deleting imported content.');
+foreach ($saved['files']['temporary'] as $path) check(!is_file($path), 'Discard removes owned temporary files.');
+$probe->save($saved + ['in_progress' => 'content:20']);
+check(batchRequest($probe)->status === 409, 'An unknown mid-record outcome cannot silently replay non-idempotent work.');
+response([$probe, 'ajax_discard_import']);
+echo "Demo batch boundaries, resume, counts, stages, mappings, security and discard checks passed.\n";
