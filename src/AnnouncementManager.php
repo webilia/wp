@@ -179,6 +179,7 @@ final class AnnouncementManager
 
     /**
      * @param string $consumer
+     * @param bool $includePrivate
      * @return array<string, mixed>
      */
     public static function snapshot(string $consumer, bool $includePrivate = true): array
@@ -234,6 +235,10 @@ final class AnnouncementManager
 }))];
     }
 
+    /**
+     * @param string $consumer
+     * @return PrivateAnnouncementFeed|null
+     */
     private static function privateFeed(string $consumer): ?PrivateAnnouncementFeed
     {
         $config = self::config($consumer);
@@ -241,6 +246,10 @@ final class AnnouncementManager
         return new PrivateAnnouncementFeed($consumer, $config['private_connection'], $config['private_capability'] ?? 'manage_options');
     }
 
+    /**
+     * @param string $option
+     * @return void
+     */
     public static function connectionChanged(string $option): void
     {
         if ($option !== 'webilia_connect_connection') return;
@@ -347,7 +356,11 @@ final class AnnouncementManager
         wp_send_json_success($snapshot);
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * @param string $consumer
+     * @param bool $countOnly
+     * @return array<string, mixed>
+     */
     private static function browserSnapshot(string $consumer, bool $countOnly = false): array
     {
         $snapshot = self::snapshot($consumer);
@@ -362,10 +375,13 @@ final class AnnouncementManager
                     if ($item['state'] === 'active') $privateDeadlines[] = $remaining;
                     continue;
                 }
+
                 $item['remaining_ms'] = $remaining;
             }
+
             $items[] = $item;
         }
+
         $snapshot['items'] = $items;
         if ($countOnly) $snapshot['private_active_remaining_ms'] = $privateDeadlines;
         return $snapshot;
