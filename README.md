@@ -114,6 +114,8 @@ Remote IDs use `remote:` plus the announcement ID for the published service; cus
 
 `Announcements::getAnnouncements()` retains its array-only contract. `AnnouncementClient::fetch()` and the updated base client's `fetch()` return `['success' => bool, 'items' => array]`. The extension remains usable if another plugin loads the preceding base class first.
 
+Products with Webilia Connect can use the separate [private site announcement feed](docs/private-announcements.md).
+
 The new Feedback base registers one `web_dfd` dispatcher and retains legacy constructor arguments and `reasons()`, `dialog()`, and `save()` overrides. It also supports explicit `ui: true`. Prefer `UIFeedback`, an adapter extending that same base, for products using the new UI: its isolated `webilia_feedback` action works alongside plugins bundling the older base class. Exact basenames select handlers, with capability and target-specific nonce checks. Skip/Cancel make no request; bulk deactivation is left native. A failed submission never forces deactivation.
 
 Run `composer run test`, `npm ci`, and `npm test`. Package release order: merge/tag UI 1.4, then WP 1.1, then update consumer locks to those stable releases. Never tag an unmerged branch. Keep legacy products on their presentation until their separate migrations.
