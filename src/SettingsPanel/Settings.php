@@ -612,6 +612,10 @@ class Settings extends Base
         ], 'return_output' => true]);
     }
 
+    /**
+     * Register action visibility for the configured sections.
+     * @return void
+     */
     private function register_section_actions(): void
     {
         $sections_without_actions = [];

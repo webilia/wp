@@ -8,7 +8,11 @@ final class PrivateAnnouncementClient
     private const ENDPOINT = 'https://api.webilia.com/v1/connect/communications/announcements';
 
     /**
-     * @return array{status: 'transient'|'denied'}|array{status: 'success', items: array<string, array<string, mixed>>, lease_until: int, refresh_at: int, next_cursor: ?string}
+     * @param string $family
+     * @param string $credential
+     * @param string|null $cursor
+     * @return array{status: 'transient'|'denied'}|array{status: 'success', items: array<string, array<string, mixed>>,
+     *     lease_until: int, refresh_at: int, next_cursor: ?string}
      */
     public function fetch(string $family, string $credential, ?string $cursor): array
     {
@@ -43,6 +47,7 @@ final class PrivateAnnouncementClient
         if ($serverTime === null || ($next !== null && (!is_string($next) || $next === '' || strlen($next) > 1024))) {
             return ['status' => 'denied'];
         }
+
         // Count network time against the lease without assuming the site and
         // API clocks agree. Keep the client's maximum even if the server drifts.
         $lease = min(1800, $data['lease_seconds']);
@@ -65,6 +70,8 @@ final class PrivateAnnouncementClient
 
     /**
      * @param array<string, mixed> $notice
+     * @param int $started
+     * @param int $serverTime
      * @return array<string, mixed>|null
      */
     private static function notice(array $notice, int $started, int $serverTime): ?array
@@ -87,7 +94,10 @@ final class PrivateAnnouncementClient
         ];
     }
 
-    /** @param mixed $value */
+    /**
+     * @param mixed $value
+     * @return int|null
+     */
     private static function timestamp($value): ?int
     {
         if (!is_string($value) || !preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|\+00:00)\z/', $value)) return null;

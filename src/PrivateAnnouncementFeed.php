@@ -11,13 +11,20 @@ final class PrivateAnnouncementFeed
     private const PAGES_PER_REFRESH = 3;
     private const RETRY_SECONDS = 60;
 
+    /** @var string */
     private string $family;
+    /** @var string */
     private string $option;
+    /** @var string */
     private string $capability;
     /** @var callable(): (array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null) */
     private $connectionProvider;
 
-    /** @param callable(): (array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null) $connectionProvider Connect's authoritative storage snapshot. */
+    /**
+     * @param string $family
+     * @param callable(): (array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null) $connectionProvider
+     * @param string $capability
+     */
     public function __construct(string $family, callable $connectionProvider, string $capability = 'manage_options')
     {
         if (!preg_match('/\A[a-z][a-z0-9-]{0,63}\z/', $family) || $capability === '') {
@@ -30,7 +37,10 @@ final class PrivateAnnouncementFeed
         $this->connectionProvider = $connectionProvider;
     }
 
-    /** @return array{items: array<int, array<string, mixed>>, available: bool, lease_until: int, refresh_at: int} */
+    /**
+     * @param bool $forceRefresh
+     * @return array{items: array<int, array<string, mixed>>, available: bool, lease_until: int, refresh_at: int}
+     */
     public function snapshot(bool $forceRefresh = false): array
     {
         if (!current_user_can($this->capability)) return $this->visible([]);
@@ -74,10 +84,14 @@ final class PrivateAnnouncementFeed
             $this->clearIfCurrent($table, $claim);
             return $this->visible([]);
         }
+
         return $this->currentSnapshot($table);
     }
 
-    /** Clear this family's site-local cache on disconnect, account change or a local preference change. */
+    /**
+     * Clear this family's cache when its connection or preferences change.
+     * @return void
+     */
     public function invalidate(): void
     {
         global $wpdb;
@@ -92,6 +106,7 @@ final class PrivateAnnouncementFeed
     }
 
     /**
+     * @param string $credential
      * @param array<string, mixed> $state
      * @return array<string, mixed>
      */
@@ -109,6 +124,7 @@ final class PrivateAnnouncementFeed
                 $fallback['retry_at'] = time() + self::RETRY_SECONDS;
                 return $fallback;
             }
+
             if ($page['status'] !== 'success' || $page['lease_until'] <= time()) {
                 return ['retry_at' => time() + self::RETRY_SECONDS];
             }
@@ -141,6 +157,7 @@ final class PrivateAnnouncementFeed
         } catch (\RuntimeException $exception) {
             return null;
         }
+
         if ($snapshot === null || ($snapshot['connection']['status'] ?? null) !== 'active'
             || $snapshot['option_name'] === '' || !preg_match('/\A[a-f0-9]{64}\z/', $snapshot['fingerprint'])) return null;
         $payload = $snapshot['connection'];
@@ -160,6 +177,10 @@ final class PrivateAnnouncementFeed
         ];
     }
 
+    /**
+     * @param string $url
+     * @return string|null
+     */
     private static function siteKey(string $url): ?string
     {
         $parts = wp_parse_url($url);
@@ -167,11 +188,14 @@ final class PrivateAnnouncementFeed
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) return null;
         $scheme = strtolower($parts['scheme']);
         $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
-        return in_array($scheme, ['https', 'http'], true)
-            ? $scheme . '://' . strtolower($parts['host']) . ':' . $port . rtrim($parts['path'] ?? '', '/') : null;
+        if (!in_array($scheme, ['https', 'http'], true)) return null;
+        return $scheme . '://' . strtolower($parts['host']) . ':' . $port . rtrim($parts['path'] ?? '', '/');
     }
 
-    /** @return array{items: array<int, array<string, mixed>>, available: bool, lease_until: int, refresh_at: int} */
+    /**
+     * @param string $table
+     * @return array{items: array<int, array<string, mixed>>, available: bool, lease_until: int, refresh_at: int}
+     */
     private function currentSnapshot(string $table): array
     {
         global $wpdb;
@@ -186,7 +210,11 @@ final class PrivateAnnouncementFeed
         return $this->visible($this->state($raw, $connection['binding']));
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * @param string|null $raw
+     * @param string $binding
+     * @return array<string, mixed>
+     */
     private function state(?string $raw, string $binding): array
     {
         $state = $raw === null ? null : json_decode($raw, true);
@@ -209,6 +237,7 @@ final class PrivateAnnouncementFeed
                 $items[] = $item;
             }
         }
+
         $refresh = isset($state['next_cursor']) ? $now : (int) ($state['refresh_at'] ?? 0);
         return ['items' => $items, 'available' => $lease > $now, 'lease_until' => $lease,
             'refresh_at' => max($refresh, (int) ($state['retry_at'] ?? 0))];
@@ -216,23 +245,32 @@ final class PrivateAnnouncementFeed
 
     // SQL reads and conditional writes bypass WordPress's request-local option
     // cache, which can otherwise miss another request's invalidation.
+    /**
+     * Read outside the request-local option cache to observe concurrent invalidation.
+     * @param string $table
+     * @return string|null
+     */
     private function read(string $table): ?string
     {
         global $wpdb;
         return $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$table} WHERE option_name = %s", $this->option));
     }
 
-    /** @param array{option_name: string, fingerprint: string} $connection */
+    /**
+     * @param string $table
+     * @param string|null $expected
+     * @param string $value
+     * @param array{option_name: string, fingerprint: string} $connection
+     * @return bool
+     */
     private function replace(string $table, ?string $expected, string $value, array $connection): bool
     {
         global $wpdb;
-        $sql = $expected === null
-            ? $wpdb->prepare(
+        $sql = $expected === null ? $wpdb->prepare(
                 "INSERT IGNORE INTO {$table} (option_name, option_value, autoload)
                 SELECT %s, %s, 'no' FROM {$table} WHERE option_name = %s AND SHA2(option_value, 256) = %s",
                 $this->option, $value, $connection['option_name'], $connection['fingerprint']
-            )
-            : $wpdb->prepare(
+            ) : $wpdb->prepare(
                 "UPDATE {$table} AS feed JOIN {$table} AS connect_row
                     ON connect_row.option_name = %s AND SHA2(connect_row.option_value, 256) = %s
                 SET feed.option_value = %s WHERE feed.option_name = %s AND BINARY feed.option_value = %s",
@@ -241,6 +279,11 @@ final class PrivateAnnouncementFeed
         return $wpdb->query($sql) === 1;
     }
 
+    /**
+     * @param string $table
+     * @param string|null $raw
+     * @return void
+     */
     private function clearIfCurrent(string $table, ?string $raw): void
     {
         if ($raw === null) return;
@@ -253,6 +296,9 @@ final class PrivateAnnouncementFeed
         ));
     }
 
+    /**
+     * @return string
+     */
     private function emptyState(): string
     {
         return '{"invalidated":"' . bin2hex(random_bytes(16)) . '"}';

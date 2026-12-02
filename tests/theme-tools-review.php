@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/theme-tools-bootstrap.php';
+require __DIR__ . '/demo-import-bootstrap.php';
 
 use Webilia\WP\SettingsPanel\Panel;
 use Webilia\WP\SettingsPanel\Settings;
@@ -205,7 +205,7 @@ foreach ($GLOBALS['downloaded'] as $path) check(!is_file($path), 'Preparation fa
 $missing->clearState();
 $omittedDemo = ['key' => 'omitted', 'local_import_file' => $localContent];
 $omitted = new ReviewImport($config + ['callbacks' => ['demos' => static function () use ($omittedDemo) { return [$omittedDemo]; }]]);
-check(response([$omitted, 'ajax_import_demo_data'])->data['status'] === 'afterAllImportAJAX', 'Omitted optional local files remain supported.');
+check(response([$omitted, 'ajax_import_demo_data'])->data['stage'] === 'widgets', 'Omitted optional local files remain supported.');
 $omitted->clearState();
 foreach (['', '{bad', '<html>Error</html>', 'null', '"scalar"'] as $contents) {
     $file = reviewFile($contents); $GLOBALS['options']['invalid_settings'] = ['keep' => true];
@@ -218,10 +218,16 @@ $GLOBALS['options']['first_set'] = ['keep' => true];
 check(is_wp_error($probe->settingsFiles([['option_name' => 'first_set', 'file_path' => $valid], ['option_name' => 'second_set', 'file_path' => $invalid]])), 'All configured sets must validate.');
 check(get_option('first_set') === ['keep' => true], 'No earlier set is written when a later file is invalid.');
 
+// Record-level import regressions also cover the former whole-stage retry paths.
 $GLOBALS['wp_registered_sidebars'] = ['sidebar' => []];
 $GLOBALS['wp_registered_widget_controls'] = [['id_base' => 'text', 'name' => 'Text']];
-$GLOBALS['downloads'] = ['https://files.test/content.xml' => '<rss/>', 'https://files.test/widgets.json' => file_get_contents(__DIR__ . '/fixtures/theme-tools/widgets.json'), 'https://files.test/settings.json' => '{bad'];
-$demo = ['key' => 'retry', 'import_file_url' => 'https://files.test/content.xml', 'import_widget_file_url' => 'https://files.test/widgets.json', 'import_wsp' => [['option_name' => 'imported_settings', 'file_url' => 'https://files.test/settings.json']]];
+$GLOBALS['downloads'] = [
+    'https://files.test/content.xml' => file_get_contents($localContent),
+    'https://files.test/widgets.json' => file_get_contents(__DIR__ . '/fixtures/theme-tools/widgets.json'),
+    'https://files.test/settings.json' => '{bad',
+];
+$demo = ['key' => 'retry', 'import_file_url' => 'https://files.test/content.xml', 'import_widget_file_url' => 'https://files.test/widgets.json',
+    'import_wsp' => [['option_name' => 'imported_settings', 'file_url' => 'https://files.test/settings.json']]];
 $events = [];
 $retry = new ReviewImport($config + ['callbacks' => [
     'demos' => static function () use ($demo) { return [$demo]; },
@@ -231,28 +237,34 @@ $retry = new ReviewImport($config + ['callbacks' => [
 ]]);
 $_POST = ['security' => 'webilia-wp-demo-ajax-verification', 'selected' => 0];
 $failed = response([$retry, 'ajax_import_demo_data']);
-check($failed->status === 500 && !isset($retry->state()['files']), 'Settings failure reports an error and cleans downloads.');
-foreach ($GLOBALS['downloaded'] as $path) check(!file_exists($path), 'Failure removes every owned download.');
-$GLOBALS['downloads']['https://files.test/settings.json'] = '{"updated":true}';
-$completed = response([$retry, 'ajax_import_demo_data']);
-check($completed->data['status'] === 'afterAllImportAJAX' && get_option('imported_settings')['updated'], 'A declared failure resumes successfully.');
-$downloadCount = count($GLOBALS['downloaded']);
-check(response([$retry, 'ajax_import_demo_data'])->data === $completed->data, 'A lost response can replay the completed stage response.');
-check(count($GLOBALS['downloaded']) === $downloadCount && $retry->contentCalls === 1 && $retry->widgetCalls === 1, 'Retries do not download or repeat completed stages.');
-check(count(get_option('sidebars_widgets')['sidebar']) === 1 && $events === ['before_content', 'before_widgets'], 'Retries cannot duplicate widgets or callbacks.');
+check($failed->status === 500 && isset($retry->state()['files']), 'Preparation failure retains sources for recovery.');
+check($events === [], 'Every file validates before mutations begin.');
+$saved = $retry->state();
+file_put_contents($saved['files']['wsp'][0]['file_path'], '{"updated":true}');
+for ($batch = 0; $batch < 4; $batch++) $completed = response([$retry, 'ajax_import_demo_data']);
+check($completed->data['status'] === 'afterAllImportAJAX' && get_option('imported_settings')['updated'], 'Corrected source preparation resumes successfully.');
+check(count(get_option('sidebars_widgets')['sidebar']) === 1 && $events === ['before_content', 'before_widgets'], 'Recovery does not duplicate widgets or callbacks.');
 response([$retry, 'ajax_after_import_data']);
-check($events === ['before_content', 'before_widgets', 'after'] && $retry->state() === [], 'Finalization preserves lifecycle and clears checkpoints.');
-foreach ($GLOBALS['downloaded'] as $path) check(!file_exists($path), 'Finalization removes every owned download.');
+check($events === ['before_content', 'before_widgets', 'after'] && $retry->state() === [], 'Finalization runs once and clears checkpoints.');
+foreach ($GLOBALS['downloaded'] as $path) check(!file_exists($path), 'Finalization removes owned downloads.');
+$GLOBALS['downloads']['https://files.test/settings.json'] = '{"updated":true}';
 
 $nested = null; $overlap = null;
-$overlap = new ReviewImport($config + ['callbacks' => ['demos' => static function () use ($demo) { return [$demo]; }, 'before_content_import' => static function () use (&$nested, &$overlap) { $nested = response([$overlap, 'ajax_import_demo_data']); }]]);
+$overlap = new ReviewImport($config + ['callbacks' => [
+    'demos' => static function () use ($demo) { return [$demo]; },
+    'before_content_import' => static function () use (&$nested, &$overlap) { $nested = response([$overlap, 'ajax_import_demo_data']); },
+]]);
 response([$overlap, 'ajax_import_demo_data']);
-check($nested->status === 409 && $overlap->contentCalls === 1 && $overlap->widgetCalls === 1, 'Overlapping requests are rejected before non-idempotent work.');
+check($nested->status === 409 && $overlap->state()['stage'] === 'widgets', 'Overlapping requests are rejected before mutations.');
 $overlap->clearState();
-$interrupted = new ReviewImport($config + ['callbacks' => ['demos' => static function () use ($demo) { return [$demo]; }, 'before_widgets_import' => static function () { throw new RuntimeException('Interrupted callback'); }]]);
-check(response([$interrupted, 'ajax_import_demo_data'])->status === 409, 'Interrupted callbacks produce an actionable stage error.');
-check(response([$interrupted, 'ajax_import_demo_data'])->status === 409 && $interrupted->contentCalls === 1, 'Uncertain partial stages are never silently replayed.');
-foreach ($GLOBALS['downloaded'] as $path) check(!file_exists($path), 'Interrupted stages clean their owned downloads.');
+$interrupted = new ReviewImport($config + ['callbacks' => [
+    'demos' => static function () use ($demo) { return [$demo]; },
+    'before_widgets_import' => static function () { throw new RuntimeException('Interrupted callback'); },
+]]);
+response([$interrupted, 'ajax_import_demo_data']);
+check(response([$interrupted, 'ajax_import_demo_data'])->status === 500, 'Interrupted callbacks produce actionable errors.');
+check(response([$interrupted, 'ajax_import_demo_data'])->status === 409, 'Uncertain callbacks are never silently replayed.');
+check(is_file($interrupted->state()['files']['content']), 'Interrupted work retains its sources until discard.');
 $interrupted->clearState();
 
 $customDemo = $demo + ['import_customizer_file_url' => 'https://files.test/customizer.dat'];
@@ -262,36 +274,28 @@ $customRetry = new ReviewImport($config + ['callbacks' => [
     'demos' => static function () use ($customDemo) { return [$customDemo]; },
     'after_import' => static function () use (&$customEvents) { $customEvents[] = 'after'; },
 ]]);
-check(response([$customRetry, 'ajax_import_demo_data'])->data['status'] === 'customizerAJAX', 'Main response retains the Customizer transition.');
-check(response([$customRetry, 'ajax_after_import_data'])->status === 409 && $customEvents === [], 'Finalization cannot skip a pending Customizer stage.');
-check(response([$customRetry, 'ajax_import_customizer_data'])->status === 500, 'Invalid Customizer reports an error.');
-$retryState = $customRetry->state(); $downloadCount = count($GLOBALS['downloaded']);
-$customMods = $GLOBALS['mods'] ?? [];
-check(response([$customRetry, 'ajax_import_customizer_data'])->status === 409, 'A direct retry cannot treat cleaned preparation state as an omitted file.');
-check(response([$customRetry, 'ajax_after_import_data'])->status === 409 && $customEvents === [], 'Failed Customizer imports cannot report successful finalization.');
-check($customRetry->state() === $retryState && count($GLOBALS['downloaded']) === $downloadCount && ($GLOBALS['mods'] ?? []) === $customMods, 'Rejected retries preserve main-stage checkpoints without downloading or applying data.');
-$GLOBALS['downloads']['https://files.test/customizer.dat'] = file_get_contents(__DIR__ . '/fixtures/theme-tools/customizer.dat');
-check(response([$customRetry, 'ajax_import_demo_data'])->data['status'] === 'customizerAJAX', 'Customizer retries prepare fresh owned files.');
-check($customRetry->contentCalls === 1 && $customRetry->widgetCalls === 1, 'Later Customizer failures cannot cause main-stage duplication.');
-check(response([$customRetry, 'ajax_import_customizer_data'])->data['status'] === 'afterAllImportAJAX', 'Corrected Customizer data can finish recovery.');
-check($GLOBALS['mods']['accent'] === '#123456' && get_option('blogname') === 'Imported site', 'Successful recovery applies Customizer mods and options before advancing.');
-check(response([$customRetry, 'ajax_import_customizer_data'])->data['status'] === 'afterAllImportAJAX' && $customRetry->customizerCalls === 2, 'Lost successful Customizer responses replay without importing twice.');
-check(response([$customRetry, 'ajax_import_demo_data'])->data['status'] === 'afterAllImportAJAX', 'Main response reflects completed Customizer progress.');
+check(response([$customRetry, 'ajax_import_demo_data'])->status === 500 && $customEvents === [], 'Invalid Customizer fails preparation.');
+check(response([$customRetry, 'ajax_after_import_data'])->status === 409, 'Finalization cannot skip pending stages.');
+check(response([$customRetry, 'ajax_import_customizer_data'])->status === 409, 'Customizer endpoint requires its saved stage.');
+$saved = $customRetry->state();
+file_put_contents($saved['files']['customizer'], file_get_contents(__DIR__ . '/fixtures/theme-tools/customizer.dat'));
+for ($batch = 0; $batch < 3; $batch++) response([$customRetry, 'ajax_import_demo_data']);
+check($customRetry->state()['stage'] === 'customizer', 'Customizer follows all preceding stages.');
+check(response([$customRetry, 'ajax_import_customizer_data'])->data['status'] === 'afterAllImportAJAX', 'Corrected Customizer data completes its stage.');
+check($GLOBALS['mods']['accent'] === '#123456' && get_option('blogname') === 'Imported site', 'Customizer applies mods and options.');
 response([$customRetry, 'ajax_after_import_data']);
-check($customEvents === ['after'], 'Recovery invokes finalization only after Customizer success.');
-foreach ($GLOBALS['downloaded'] as $path) check(!file_exists($path), 'Customizer recovery cleans every owned download.');
+check($customEvents === ['after'], 'Finalization follows Customizer success.');
+check(response([$customRetry, 'ajax_after_import_data'])->status === 409, 'Direct repeated finalization never repeats completion hooks.');
 
 $expired = new ReviewImport($config + ['callbacks' => ['demos' => static function () use ($customDemo) { return [$customDemo]; }]]);
+$GLOBALS['downloads']['https://files.test/customizer.dat'] = file_get_contents(__DIR__ . '/fixtures/theme-tools/customizer.dat');
 response([$expired, 'ajax_import_demo_data']);
-$staged = $expired->state()['files']['customizer'];
-check(is_file($staged), 'Expiry fixture prepares a Customizer download.');
-$savedTransients = $GLOBALS['transients']; $GLOBALS['transients'] = [];
-$checkpointKey = 'webilia_wp_demo_import_data_' . get_current_user_id() . '_checkpoint';
-$savedCheckpoint = get_option($checkpointKey); delete_option($checkpointKey);
-check(response([$expired, 'ajax_import_customizer_data'])->status === 409 && $expired->customizerCalls === 0, 'Expired transient state cannot advance the Customizer stage.');
-check(response([$expired, 'ajax_after_import_data'])->status === 409, 'Expired transient state cannot report import completion.');
-$GLOBALS['transients'] = $savedTransients; update_option($checkpointKey, $savedCheckpoint); $expired->clearState();
-
+$saved = $expired->state();
+$GLOBALS['transients'] = [];
+check(response([$expired, 'ajax_import_demo_data'])->data['stage'] === 'settings', 'Durable session survives transient expiry.');
+$expired->clearState();
+check(response([$expired, 'ajax_import_customizer_data'])->status === 409, 'Missing session cannot apply Customizer data.');
+check(response([$expired, 'ajax_after_import_data'])->status === 409, 'Missing session cannot finalize.');
 
 class ValidationWXR extends \Webilia\WP\DemoImport\Importer\WXRImporter {
     public $events = [];

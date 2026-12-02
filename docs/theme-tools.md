@@ -116,35 +116,65 @@ filter names are `wdi/demos` and `wdi/plugins`. Public `wdi/*` hooks and callbac
 order remain unchanged. Plugin resolution uses `plugins_for_demo` when configured, otherwise
 the demo's inline `plugins` list, otherwise the global plugin list. Product-specific imports and theme setup stay in the supplied callbacks.
 
-WXR imports fetch attachments and keep the current user as the default author. Widget JSON keeps
+WXR imports fetch attachments and keep the current user as the default author.
+GUID-based duplicate detection uses cached, on-demand lookups so editing a previously imported
+post does not make a later import insert it again. Widget JSON keeps
 sidebar assignments; unknown sidebars use inactive widgets. Customizer files remain serialized
 arrays of `template`, `mods`, and optional `options`, with object deserialization disabled and an
-active-theme match required. Plugin installation/activation retains its extra WordPress
-capability checks. Downloaded files are removed after completion/failure; configured local
+active-theme match required. The source template is saved with the prepared Customizer records
+and checked before every batch, including Resume; a mismatch leaves progress and settings intact
+until the original theme is active again. Plugin installation/activation retains its extra WordPress
+capability checks. Downloaded files are retained for recovery and removed on completion or Discard; configured local
 source files are not deleted. Nonempty configured local paths must be readable files; missing
 files fail preparation rather than silently skipping a stage. Omitted optional files remain supported.
 The full WXR document is validated before import mutations, and
 configured settings JSON must be readable and valid; validation errors stop the flow.
 
-The main AJAX stage checkpoints completed content, widget and settings steps. Repeating a
-completed request returns its saved progress response; recovery after a declared failure skips
-completed steps. A per-user MySQL session guard rejects overlapping requests, including stages
-that outlive the five-minute lease. Lease records renew at checkpoints; after a worker disconnects,
-an expired record is recovered with an atomic token/value comparison. This requires connection-affine
-MySQL/MariaDB named locks on the WordPress writer; failure to acquire the guard stops the import.
-Durable, non-autoloaded option checkpoints survive transient expiry and hard termination. Recovery
-never replays a stage marked `in_progress`; a recovered stale/legacy lock with no surviving state
-also records an uncertain stage and stops for inspection. Changing demos does not clear that marker.
-After inspecting/recovering the site, an administrator can explicitly remove both the
-`webilia_wp_demo_import_data_USERID_checkpoint` option and the corresponding
-`webilia_wp_demo_import_data_USERID` transient before starting again. Do not clear active imports.
-A Customizer request whose preparation was cleaned up or expired returns an error instead of
-skipping its data. After a declared Customizer failure, resume the main AJAX step to prepare fresh
-files while retaining completed main-stage checkpoints. Successful Customizer responses are saved
-for replay, and finalization requires all configured stages to have completed. An interrupted
-stage with an uncertain result stops instead of repeating side effects: inspect/recover the
-partial site before clearing its saved import state and starting again. Normal finalization
-clears durable/transient checkpoints and temporary files. The bundled WXR code is GPL-2.0-or-later; see its LICENSE/NOTICE.
+AJAX requests process at most **20 data records** in the saved stage. The WP browser adapter waits
+**500 ms** before each subsequent request. Stages run in order: content (WXR posts, authors and terms),
+widgets (individual instances), settings (one complete option set per record), and Customizer
+(individual mods/options). Each stage finishes before the next begins, resetting its offset to zero.
+The offset counts processed data records, including skips and failures; headers never increment it.
+Progress includes separate successful, skipped and failed counts and a total across all stages.
+The shared batch adapter receives its UI class prefix, controller global and translation global from
+PHP through `webiliaWPImportConfig`. Private product builds scope these PHP values along with their
+UI markup; the WP JavaScript asset does not need a separate product-specific rewrite.
+
+The selected demo, stage, batch size, record offset, byte cursor, WXR mappings and source files live
+in a user-scoped, non-autoloaded checkpoint option. Subsequent requests use this saved session rather
+than client-supplied offsets or demo selection. Checkpoints survive transient expiry and page reloads.
+Each completed record and batch is saved before responding. WXR is validated and streamed into a
+private seekable record file once; JSON/serialized files are decoded once. Batches seek directly to
+their saved byte cursor, avoiding repeated source-file parsing or loading earlier records.
+
+On an error, automatic requests stop and the page offers **Resume** and **Discard**. Resume opens
+the content import step with batch progress in its log. The notice identifies the saved demo above
+the demo selection heading and hides when the import step opens. Recovery controls stay with the
+import log after an error and hide while requests run; there is no **Importing** button. Errors appear
+in the log without a duplicate footer alert. The consuming theme styles the importer-specific notice
+classes; the importer does not load the settings panel stylesheet for this notice.
+Discard asks for confirmation, keeps imported content and removes the notice after the pending
+session is cleared successfully. Resume continues
+with the next unprocessed record; a record that returned an import error is counted as failed and is
+not retried. The error identifies its stage and record number. Preparation errors keep their source
+files for inspection/correction. Discard removes only the pending session and its owned temporary
+files, preserving previously imported content and configured local files. Reloading the page discovers
+the current user's pending session. The status/discard endpoints use the existing nonce and capability.
+
+A per-user MySQL session guard rejects overlapping batch, Customizer, finalization and discard requests,
+including workers that outlive the five-minute lease. Lease records renew at checkpoints; disconnected,
+expired records are recovered atomically. This requires connection-affine MySQL/MariaDB named locks
+on the WordPress writer; failure to acquire the guard stops the import. If a worker dies **inside** a
+record or lifecycle callback, its side effects may be uncertain. Such a session stops for inspection
+and disables Resume to avoid silently duplicating effects; Discard remains available. Legacy stage-only
+checkpoints and recovered locks without checkpoints also require inspection before Discard. Their
+status explains why Resume is unavailable without inventing processed-record counts.
+
+After all stages finish, WXR remapping/cleanup and completion hooks run once under the same lock.
+Finalization clears the session and temporary files. A short-lived completion receipt lets a lost
+completion response be retried by session ID without repeating hooks. An interrupted finalization
+callback is guarded like any other uncertain callback. The native non-AJAX form flow remains available.
+The bundled WXR code is GPL-2.0-or-later; see its LICENSE/NOTICE.
 
 ## Staged adoption and assets
 
@@ -155,11 +185,13 @@ The old local packages remain independent. No aliases claim `Webilia\SettingsPan
 so existing listeners continue to work; listeners should already select their own option/theme.
 The importer keeps the existing JSON response/status shapes; transports now use isolated actions.
 
-All bundled theme-tool CSS and JavaScript lives in the UI package. Reusable modules load from
+Shared theme-tool CSS and JavaScript lives in the UI package. Reusable modules load from
 `$uiPackageUrl/dist/{css,js}/`; WordPress-specific browser adapters load from
 `$uiPackageUrl/dist/wordpress/{css,js}/`. WP supplies the PHP enqueueing, native WordPress
 dependencies and localized configuration. Existing `webilia-wp-*` adapter handles stay compatible,
-while the asset cache version follows UI. Assets load only on participating screens/Customizer contexts.
+while the asset cache version follows UI. The demo batching transport adapter is served from
+`$wpPackageUrl/assets/js/demo-import.js` and follows the WP package version; it reuses the shared UI
+renderer and styles. Assets load only on participating screens/Customizer contexts.
 `custom_style` still loads configured styles/scripts. Map the old admin style dependency to
 `webilia-ui-v1-settings-panel` and the old script dependency to `webilia-wp-settings-panel`.
 The old `webilia-settings-panel-admin` dependency is translated for configured overrides.
