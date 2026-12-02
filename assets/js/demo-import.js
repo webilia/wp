@@ -1,9 +1,11 @@
 (function ($) {
     'use strict';
-    const root = document.querySelector('.js-wui-di-page');
+    const config = window.webiliaWPImportConfig || {className: 'wui', ui: 'WebiliaUI', labels: 'webiliaWPImportLabels'};
+    const selector = value => value.replace(/\bwui\b/g, config.className);
+    const root = document.querySelector(selector('.js-wui-di-page'));
     if (!root || root.dataset.wpBatchesInitialized) return;
     root.dataset.wpBatchesInitialized = 'true';
-    const labels = window.webiliaWPImportLabels || {};
+    const labels = window[config.labels] || {};
     let session = '';
     let pending = false;
     let running = false;
@@ -28,7 +30,7 @@
     discard.hidden = true;
     panel.append(progress, error, resume, document.createTextNode(' '), discard);
     root.prepend(panel);
-    $(root).find('.js-wui-di-content-restart').remove();
+    $(root).find(selector('.js-wui-di-content-restart')).remove();
 
     function render(data) {
         if (typeof data.pending === 'boolean') pending = data.pending;
@@ -94,11 +96,11 @@
     }
 
     function showCompleted(response) {
-        $(root).find('.js-wui-di-step-panel').hide().removeClass('is-active is-entering');
-        $(root).find('.js-wui-di-step-panel[data-step="done"]').css('display', 'flex').addClass('is-active');
-        $(root).find('.js-wui-di-done-title').text(response.title);
-        $(root).find('.js-wui-di-done-message').text(response.message);
-        $(root).find('.wui-di__timeline-item').removeClass('is-active is-error is-disabled is-processing').addClass('is-done');
+        $(root).find(selector('.js-wui-di-step-panel')).hide().removeClass('is-active is-entering');
+        $(root).find(selector('.js-wui-di-step-panel[data-step="done"]')).css('display', 'flex').addClass('is-active');
+        $(root).find(selector('.js-wui-di-done-title')).text(response.title);
+        $(root).find(selector('.js-wui-di-done-message')).text(response.message);
+        $(root).find(selector('.wui-di__timeline-item')).removeClass('is-active is-error is-disabled is-processing').addClass('is-done');
         root.dataset.pageState = 'done';
     }
 
@@ -111,23 +113,23 @@
             session = '';
             render(response);
             progress.textContent = labels.discarded;
-            $(root).find('.js-wui-di-import-button, .js-wui-di-setup-back, .js-wui-di-setup-continue').prop('disabled', false);
+            $(root).find(selector('.js-wui-di-import-button, .js-wui-di-setup-back, .js-wui-di-setup-continue')).prop('disabled', false);
         }).fail(failure).always(() => { resume.disabled = discard.disabled = false; });
     });
     root.addEventListener('submit', event => {
-        if ((pending || running || checking) && event.target.matches('.js-wui-di-import-form')) {
+        if ((pending || running || checking) && event.target.matches(selector('.js-wui-di-import-form'))) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
     }, true);
     root.addEventListener('click', event => {
-        if ((pending || checking) && event.target.closest('.js-wui-di-setup-continue, .js-wui-di-content-restart')) {
+        if ((pending || checking) && event.target.closest(selector('.js-wui-di-setup-continue, .js-wui-di-content-restart'))) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
     }, true);
 
-    window.WebiliaUI.demoImport.init(root, {
+    window[config.ui].demoImport.init(root, {
         jquery: $, labels,
         request(config) {
             if (config.data.action === 'install_plugin') return send(config.data, config);

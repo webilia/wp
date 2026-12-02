@@ -12,19 +12,26 @@ function progress(n, extra = {}) {
     return {pending: true, session: 'saved', status: 'newAJAX', stage: 'content', processed: n, total: 41,
         counts: {successful: n, skipped: 0, failed: 0}, resumable: true, ...extra};
 }
-function harness(responses, status = {pending: false}, realUI = false) {
-    const dom = new JSDOM(`<div class="js-wui-di-page" data-ajax-url="/admin-ajax.php" data-ajax-nonce="fresh">
+function harness(responses, status = {pending: false}, realUI = false, product = '') {
+    const scope = value => product ? value.replace(/\bwui\b/g, product + '-wui').replace(/WebiliaUI/g, product.toUpperCase() + 'WebiliaUI') : value;
+    const dom = new JSDOM(scope(`<div class="js-wui-di-page" data-ajax-url="/admin-ajax.php" data-ajax-nonce="fresh">
         <form class="js-wui-di-import-form" data-selected="0" data-demo-name="Starter"><button class="js-wui-di-import-button">Import</button></form>
         <button class="js-wui-di-setup-continue">Continue</button><button class="js-wui-di-content-restart">Restart</button>
         <div class="js-wui-di-step-panel" data-step="content"><ul class="js-wui-di-content-log"></ul></div>
         <div class="js-wui-di-step-panel" data-step="done"><h2 class="js-wui-di-done-title"></h2><p class="js-wui-di-done-message"></p></div>
-        </div>`, {runScripts: 'outside-only', url: 'https://site.test/'});
+        <li class="wui-di__timeline-item"></li>
+        </div>`), {runScripts: 'outside-only', url: 'https://site.test/'});
     const w = dom.window;
     const $ = jquery(w);
     w.jQuery = $;
     w.requestAnimationFrame = callback => callback();
     w.webiliaWPImportLabels = {resume: 'Resume', discard: 'Discard', progress: '%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.',
         pending: 'Pending import', discarded: 'Discarded. Imported content was kept.', error_connection: 'Connection failed'};
+    if (product) {
+        w.webiliaWPImportConfig = {className: scope('wui'), ui: scope('WebiliaUI'), labels: product + 'webiliaWPImportLabels'};
+        w[product + 'webiliaWPImportLabels'] = w.webiliaWPImportLabels;
+        delete w.webiliaWPImportLabels;
+    }
     const requests = [], timers = [];
     const timeout = w.setTimeout.bind(w);
     w.setTimeout = (callback, delay) => {
@@ -42,7 +49,7 @@ function harness(responses, status = {pending: false}, realUI = false) {
         return deferred.promise();
     };
     let adapter;
-    if (realUI) w.eval(shared);
+    if (realUI) w.eval(scope(shared));
     else w.WebiliaUI = {demoImport: {init(element, options) { adapter = options; }}};
     w.eval(source);
     return {w, $, requests, timers, adapter, close: () => w.close()};
@@ -127,3 +134,33 @@ test('real shared UI completes through the batch adapter', () => {
     assert.equal(h.w.document.querySelector('.js-wui-di-done-message').textContent, 'All imported');
     h.close();
 });
+
+for (const product of ['lsdrc', 'plc']) {
+    test(`${product} scoped importer advances from setup and completes without a native form submission`, () => {
+        const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'All imported'});
+        const h = harness([progress(20), complete], {pending: false}, true, product);
+        const event = h.$.Event('submit');
+        h.$('form').trigger(event);
+        assert.equal(event.isDefaultPrevented(), true);
+        h.w.document.querySelector(`.js-${product}-wui-di-setup-continue`).click();
+        assert.equal(h.requests.length, 2);
+        h.timers.shift().callback();
+        assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-page`).dataset.pageState, 'done');
+        assert.match(h.w.document.querySelector('[role="status"]').textContent, /41\/41/);
+        assert.equal(h.w.document.querySelector('.notice button').textContent, 'Resume');
+        h.close();
+    });
+
+    test(`${product} scoped recovery blocks a fresh import and resumes the saved session`, () => {
+        const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'Resumed'});
+        const h = harness([complete], progress(20), true, product);
+        const event = new h.w.Event('submit', {bubbles: true, cancelable: true});
+        h.w.document.querySelector('form').dispatchEvent(event);
+        assert.equal(event.defaultPrevented, true);
+        h.w.document.querySelector('.notice button').click();
+        assert.equal(h.requests.at(-1).data.session, 'saved');
+        assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-done-message`).textContent, 'Resumed');
+        assert.equal(h.w.document.querySelector(`.${product}-wui-di__timeline-item`).classList.contains('is-done'), true);
+        h.close();
+    });
+}

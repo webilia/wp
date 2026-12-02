@@ -1052,6 +1052,10 @@ class Boot extends Base
         wp_enqueue_script($handle, rtrim($this->base_url, '/') . '/assets/js/demo-import.js', ['jquery', 'webilia-ui-v1-demo-import'],
             \Webilia\WP\Version::VALUE, true);
         wp_localize_script($handle, 'webiliaWPImportLabels', $this->js_translations());
+        // Product builds scope PHP/UI symbols; the WP adapter remains a shared asset.
+        wp_localize_script($handle, 'webiliaWPImportConfig', [
+            'className' => 'wui', 'ui' => 'WebiliaUI', 'labels' => 'webiliaWPImportLabels',
+        ]);
         foreach (['styles' => 'wp_enqueue_style', 'scripts' => 'wp_enqueue_script'] as $key => $enqueue)
         {
             foreach ((array) $this->get_config('assets.' . $key, []) as $item)

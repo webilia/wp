@@ -136,6 +136,9 @@ widgets (individual instances), settings (one complete option set per record), a
 (individual mods/options). Each stage finishes before the next begins, resetting its offset to zero.
 The offset counts processed data records, including skips and failures; headers never increment it.
 Progress includes separate successful, skipped and failed counts and a total across all stages.
+The shared batch adapter receives its UI class prefix, controller global and translation global from
+PHP through `webiliaWPImportConfig`. Private product builds scope these PHP values along with their
+UI markup; the WP JavaScript asset does not need a separate product-specific rewrite.
 
 The selected demo, stage, batch size, record offset, byte cursor, WXR mappings and source files live
 in a user-scoped, non-autoloaded checkpoint option. Subsequent requests use this saved session rather
