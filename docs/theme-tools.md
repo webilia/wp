@@ -147,7 +147,10 @@ Each completed record and batch is saved before responding. WXR is validated and
 private seekable record file once; JSON/serialized files are decoded once. Batches seek directly to
 their saved byte cursor, avoiding repeated source-file parsing or loading earlier records.
 
-On an error, automatic requests stop and the page offers **Resume** and **Discard**. Resume continues
+On an error, automatic requests stop and the page offers **Resume** and **Discard**. Resume opens
+the content import step with batch progress in its log. The notice identifies the saved demo and
+shows **Importing** with a spinner while requests run. Discard asks for confirmation, keeps imported
+content and hides the notice only after the pending session is cleared successfully. Resume continues
 with the next unprocessed record; a record that returned an import error is counted as failed and is
 not retried. The error identifies its stage and record number. Preparation errors keep their source
 files for inspection/correction. Discard removes only the pending session and its owned temporary

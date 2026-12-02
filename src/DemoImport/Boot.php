@@ -1044,13 +1044,13 @@ class Boot extends Base
     public function assets(): void
     {
         if (!$this->is_demo_import_page() || !current_user_can((string) $this->get_config('admin_page.capability', 'manage_options'))) return;
-        \Webilia\UI\WordPress\Assets::enqueue(['demo-import'], (string) $this->get_config('ui_url', ''));
+        \Webilia\UI\WordPress\Assets::enqueue(['demo-import', 'modal'], (string) $this->get_config('ui_url', ''));
         $ui_url = rtrim((string) $this->get_config('ui_url', ''), '/');
         wp_enqueue_style('webilia-wp-demo-import', $ui_url . '/dist/wordpress/css/demo-import.css',
             ['webilia-ui-v1-demo-import'], \Webilia\UI\Version::VALUE);
         $handle = 'webilia-wp-demo-import';
-        wp_enqueue_script($handle, rtrim($this->base_url, '/') . '/assets/js/demo-import.js', ['jquery', 'webilia-ui-v1-demo-import'],
-            \Webilia\WP\Version::VALUE, true);
+        wp_enqueue_script($handle, rtrim($this->base_url, '/') . '/assets/js/demo-import.js',
+            ['jquery', 'webilia-ui-v1-demo-import', 'webilia-ui-v1-modal'], \Webilia\WP\Version::VALUE, true);
         wp_localize_script($handle, 'webiliaWPImportLabels', $this->js_translations());
         // Product builds scope PHP/UI symbols; the WP adapter remains a shared asset.
         wp_localize_script($handle, 'webiliaWPImportConfig', [
@@ -1396,7 +1396,13 @@ class Boot extends Base
     {
         return [
             'resume' => esc_html__('Resume', $this->text_domain()),
+            'importing' => esc_html__('Importing', $this->text_domain()),
+            'demo' => esc_html__('Demo: %s', $this->text_domain()),
             'discard' => esc_html__('Discard', $this->text_domain()),
+            'discard_title' => esc_html__('Discard import?', $this->text_domain()),
+            'discard_confirm' => esc_html__('Discard the pending import? Previously imported content will be kept.', $this->text_domain()),
+            'cancel' => esc_html__('Cancel', $this->text_domain()),
+            'close' => esc_html__('Close dialog', $this->text_domain()),
             'batch_stage_prepare' => __('Preparing files', $this->text_domain()),
             'batch_stage_content' => __('Content', $this->text_domain()),
             'batch_stage_widgets' => __('Widgets', $this->text_domain()),

@@ -10,9 +10,14 @@
     let pending = false;
     let running = false;
     let checking = true;
+    let saved = {};
+    let lastLog = '';
     const panel = document.createElement('div');
     panel.className = 'notice notice-info';
     panel.hidden = true;
+    const demo = document.createElement('p');
+    const demoName = document.createElement('strong');
+    demo.append(demoName);
     const progress = document.createElement('p');
     progress.setAttribute('role', 'status');
     progress.setAttribute('aria-live', 'polite');
@@ -21,30 +26,55 @@
     const resume = document.createElement('button');
     resume.type = 'button';
     resume.className = 'button button-primary';
-    resume.textContent = labels.resume;
+    const resumeText = document.createElement('span');
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner is-active';
+    spinner.setAttribute('aria-hidden', 'true');
+    resume.append(resumeText, spinner);
     resume.hidden = true;
     const discard = document.createElement('button');
     discard.type = 'button';
     discard.className = 'button';
     discard.textContent = labels.discard;
     discard.hidden = true;
-    panel.append(progress, error, resume, document.createTextNode(' '), discard);
+    panel.append(demo, progress, error, resume, document.createTextNode(' '), discard);
     root.prepend(panel);
     $(root).find(selector('.js-wui-di-content-restart')).remove();
 
     function render(data) {
+        saved = Object.assign({}, saved, data);
+        data = saved;
         if (typeof data.pending === 'boolean') pending = data.pending;
         if (data.session) session = data.session;
         panel.hidden = false;
+        demo.hidden = !data.demo;
+        demoName.textContent = (labels.demo || '%s').replace('%s', data.demo || '');
         if (data.counts) {
             const stage = labels['batch_stage_' + data.stage] || data.stage;
             const values = [stage, data.processed, data.total, data.counts.successful, data.counts.skipped, data.counts.failed];
             progress.textContent = (labels.progress || '').replace(/%([1-6])\$[sd]/g, (_, n) => String(values[n - 1]));
         } else progress.textContent = labels.pending || '';
         error.textContent = data.error || '';
-        resume.hidden = discard.hidden = !pending || running;
-        resume.disabled = data.resumable === false;
+        resume.hidden = !pending;
+        discard.hidden = !pending || running;
+        resume.disabled = running || data.resumable === false;
+        resumeText.textContent = running ? labels.importing : labels.resume;
+        $(spinner).toggle(running);
         panel.setAttribute('aria-busy', String(running));
+        $(root).find(selector('.js-wui-di-content-stage-label')).text(progress.textContent);
+        $(root).find(selector('.js-wui-di-content-context')).text(data.demo || '');
+        if (root.dataset.pageState === 'content') {
+            $(root).find(selector('.wui-di__timeline-item[data-step="content"]'))
+                .toggleClass('is-processing', running).toggleClass('is-error', !!data.error);
+        }
+        const message = [data.counts ? progress.textContent : '', data.error].filter(Boolean).join(' ');
+        if (message && message !== lastLog) {
+            const entry = document.createElement('li');
+            entry.className = selector('wui-di__stage-log-item') + (data.error ? ' is-error' : ' is-info');
+            entry.textContent = message;
+            $(root).find(selector('.js-wui-di-content-log')).append(entry);
+            lastLog = message;
+        }
         // The shared UI's restart starts its plugin queue again; recovery uses the saved session instead.
     }
 
@@ -66,8 +96,7 @@
         const deferred = $.Deferred();
         running = true;
         pending = true;
-        resume.hidden = discard.hidden = true;
-        panel.setAttribute('aria-busy', 'true');
+        render({pending: true, error: ''});
         function next() {
             const data = Object.assign({}, config.data || {}, {action: 'import_demo_data'});
             if (session) data.session = session;
@@ -95,26 +124,52 @@
         return deferred.promise();
     }
 
-    function showCompleted(response) {
+    function showStep(step) {
         $(root).find(selector('.js-wui-di-step-panel')).hide().removeClass('is-active is-entering');
-        $(root).find(selector('.js-wui-di-step-panel[data-step="done"]')).css('display', 'flex').addClass('is-active');
+        $(root).find(selector('.js-wui-di-step-panel[data-step="' + step + '"]')).css('display', 'flex').addClass('is-active');
+        root.dataset.pageState = step;
+    }
+
+    function showCompleted(response) {
+        showStep('done');
         $(root).find(selector('.js-wui-di-done-title')).text(response.title);
         $(root).find(selector('.js-wui-di-done-message')).text(response.message);
         $(root).find(selector('.wui-di__timeline-item')).removeClass('is-active is-error is-disabled is-processing').addClass('is-done');
-        root.dataset.pageState = 'done';
     }
 
-    resume.addEventListener('click', () => { if (!running) run().done(showCompleted); });
-    discard.addEventListener('click', () => {
+    resume.addEventListener('click', () => {
         if (running) return;
+        // All saved record stages run in the content step, after the plugin queue finishes.
+        showStep('content');
+        $(root).find(selector('.wui-di__timeline-item')).removeClass('is-active is-error is-disabled is-processing');
+        $(root).find(selector('.wui-di__timeline-item[data-step="select"], .wui-di__timeline-item[data-step="setup"], .wui-di__timeline-item[data-step="plugins"]')).addClass('is-done');
+        $(root).find(selector('.wui-di__timeline-item[data-step="content"]')).addClass('is-active');
+        $(root).find(selector('.wui-di__timeline-item[data-step="done"]')).addClass('is-disabled');
+        run().done(showCompleted);
+    });
+    discard.addEventListener('click', async () => {
+        if (running || discard.disabled) return;
         resume.disabled = discard.disabled = true;
+        const message = [demoName.textContent, labels.discard_confirm].filter(Boolean).join(' ');
+        const modal = window[config.ui].modal;
+        const confirmed = modal && typeof modal.confirm === 'function'
+            ? await modal.confirm({title: labels.discard_title, message, confirmLabel: labels.discard,
+                cancelLabel: labels.cancel, closeLabel: labels.close, danger: true})
+            : window.confirm(message);
+        if (!confirmed) {
+            render({});
+            discard.disabled = false;
+            return;
+        }
         send({action: 'discard_import', session}).done(response => {
             pending = false;
             session = '';
+            saved = {};
+            lastLog = '';
             render(response);
-            progress.textContent = labels.discarded;
+            panel.hidden = true;
             $(root).find(selector('.js-wui-di-import-button, .js-wui-di-setup-back, .js-wui-di-setup-continue')).prop('disabled', false);
-        }).fail(failure).always(() => { resume.disabled = discard.disabled = false; });
+        }).fail(failure).always(() => { resume.disabled = saved.resumable === false; discard.disabled = false; });
     });
     root.addEventListener('submit', event => {
         if ((pending || running || checking) && event.target.matches(selector('.js-wui-di-import-form'))) {
@@ -123,7 +178,8 @@
         }
     }, true);
     root.addEventListener('click', event => {
-        if ((pending || checking) && event.target.closest(selector('.js-wui-di-setup-continue, .js-wui-di-content-restart'))) {
+        if (((pending || checking) && event.target.closest(selector('.js-wui-di-setup-continue, .js-wui-di-content-restart')))
+            || (running && event.target.closest(selector('.js-wui-di-step-nav, .js-wui-di-setup-back')))) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }

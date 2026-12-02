@@ -8,12 +8,14 @@ import jquery from 'jquery';
 const root = resolve(import.meta.dirname, '../..');
 const source = await readFile(resolve(root, 'assets/js/demo-import.js'), 'utf8');
 const shared = await readFile(resolve(process.env.WEBILIA_UI_PATH || resolve(root, '../webilia-ui'), 'dist/js/demo-import.js'), 'utf8');
+const modal = await readFile(resolve(process.env.WEBILIA_UI_PATH || resolve(root, '../webilia-ui'), 'dist/js/modal.js'), 'utf8');
 function progress(n, extra = {}) {
-    return {pending: true, session: 'saved', status: 'newAJAX', stage: 'content', processed: n, total: 41,
+    return {pending: true, session: 'saved', demo: 'Business & <Directory>', status: 'newAJAX', stage: 'content', processed: n, total: 41,
         counts: {successful: n, skipped: 0, failed: 0}, resumable: true, ...extra};
 }
 function harness(responses, status = {pending: false}, realUI = false, product = '') {
-    const scope = value => product ? value.replace(/\bwui\b/g, product + '-wui').replace(/WebiliaUI/g, product.toUpperCase() + 'WebiliaUI') : value;
+    const scope = value => product ? value.replace(/\bwui\b/g, product + '-wui')
+        .replace(/\bwui([A-Z])/g, product + 'Wui$1').replace(/WebiliaUI/g, product.toUpperCase() + 'WebiliaUI') : value;
     const dom = new JSDOM(scope(`<div class="js-wui-di-page" data-ajax-url="/admin-ajax.php" data-ajax-nonce="fresh">
         <form class="js-wui-di-import-form" data-selected="0" data-demo-name="Starter"><button class="js-wui-di-import-button">Import</button></form>
         <button class="js-wui-di-setup-continue">Continue</button><button class="js-wui-di-content-restart">Restart</button>
@@ -25,8 +27,9 @@ function harness(responses, status = {pending: false}, realUI = false, product =
     const $ = jquery(w);
     w.jQuery = $;
     w.requestAnimationFrame = callback => callback();
-    w.webiliaWPImportLabels = {resume: 'Resume', discard: 'Discard', progress: '%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.',
-        pending: 'Pending import', discarded: 'Discarded. Imported content was kept.', error_connection: 'Connection failed'};
+    w.webiliaWPImportLabels = {resume: 'Resume', importing: 'Importing', demo: 'Demo: %s', discard: 'Discard', progress: '%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.',
+        pending: 'Pending import', discard_title: 'Discard import?', discard_confirm: 'Previously imported content will be kept.',
+        cancel: 'Cancel', close: 'Close dialog', error_connection: 'Connection failed'};
     if (product) {
         w.webiliaWPImportConfig = {className: scope('wui'), ui: scope('WebiliaUI'), labels: product + 'webiliaWPImportLabels'};
         w[product + 'webiliaWPImportLabels'] = w.webiliaWPImportLabels;
@@ -42,7 +45,7 @@ function harness(responses, status = {pending: false}, realUI = false, product =
         requests.push(config);
         const deferred = $.Deferred();
         const action = config.data.action;
-        const response = action.endsWith('import_status') ? status : action.endsWith('discard_import') ? {pending: false} : responses.shift();
+        const response = action.endsWith('import_status') ? status : action.endsWith('discard_import') ? responses.shift() || {pending: false} : responses.shift();
         assert.ok(response, 'Each request has an expected response');
         if (response.httpError) deferred.reject({responseJSON: response.httpError, responseText: JSON.stringify(response.httpError)});
         else deferred.resolve(response);
@@ -51,6 +54,7 @@ function harness(responses, status = {pending: false}, realUI = false, product =
     let adapter;
     if (realUI) w.eval(scope(shared));
     else w.WebiliaUI = {demoImport: {init(element, options) { adapter = options; }}};
+    w.eval(scope(modal));
     w.eval(source);
     return {w, $, requests, timers, adapter, close: () => w.close()};
 }
@@ -78,7 +82,7 @@ test('batch requests wait 500 ms, use saved session, and report final counts', (
     h.close();
 });
 
-test('failure stops requests; Resume uses saved state and Discard preserves content', () => {
+test('failure stops requests; Resume uses saved state and Discard preserves content', async () => {
     const failed = progress(21, {error: 'Record 21 failed', counts: {successful: 20, skipped: 0, failed: 1}});
     const h = harness([progress(20), {httpError: failed}, progress(40)]);
     h.adapter.request({data: {action: 'import_demo_data', selected: 0}});
@@ -92,14 +96,19 @@ test('failure stops requests; Resume uses saved state and Discard preserves cont
     buttons[0].click();
     assert.equal(h.requests.at(-1).data.session, 'saved');
     assert.equal(h.requests.at(-1).data.selected, undefined);
-    assert.equal(buttons[0].hidden, true);
+    assert.equal(buttons[0].hidden, false);
+    assert.equal(buttons[0].textContent, 'Importing');
+    assert.equal(buttons[0].disabled, true);
     h.close();
     const restored = harness([], failed);
     const discard = [...restored.w.document.querySelector('.notice').querySelectorAll('button')][1];
     discard.click();
+    assert.equal(restored.requests.length, 1, 'Discard waits for confirmation');
+    restored.w.document.querySelector('[data-wui-confirm-accept]').click();
+    await Promise.resolve();
     assert.equal(restored.requests.at(-1).data.action, 'webilia_wp_demo_discard_import');
     assert.equal(restored.requests.at(-1).data.session, 'saved');
-    assert.match(restored.w.document.querySelector('[role="status"]').textContent, /Imported content was kept/);
+    assert.equal(restored.w.document.querySelector('.notice').hidden, true);
     restored.close();
 });
 
@@ -110,6 +119,30 @@ test('page reload offers recovery and blocks changing demos until discard', () =
     assert.equal(event.defaultPrevented, true);
     assert.equal(h.requests.length, 1);
     assert.equal(h.w.document.querySelector('.notice button').hidden, false);
+    h.close();
+});
+
+test('a canceled or failed discard keeps an uncertain import visible with Resume disabled', async () => {
+    const h = harness([{httpError: {error: 'Could not discard', pending: true}}], progress(20, {resumable: false}));
+    const notice = h.w.document.querySelector('.notice');
+    const [resume, discard] = notice.querySelectorAll('button');
+    discard.click();
+    h.w.document.querySelector('[data-wui-confirm-cancel]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(resume.disabled, true);
+    assert.equal(h.requests.length, 1);
+    discard.click();
+    h.w.document.querySelector('[data-wui-confirm-accept]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, /Could not discard/);
+    assert.equal(resume.disabled, true);
+    assert.equal(discard.disabled, false);
+    discard.click();
+    h.w.document.querySelector('[data-wui-confirm-accept]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.requests.at(-1).data.session, 'saved');
+    assert.equal(notice.hidden, true);
     h.close();
 });
 
@@ -136,6 +169,30 @@ test('real shared UI completes through the batch adapter', () => {
 });
 
 for (const product of ['lsdrc', 'plc']) {
+    test(`${product} discard confirmation can be canceled and hides the notice only after success`, async () => {
+        const h = harness([], progress(20), true, product);
+        const notice = h.w.document.querySelector('.notice');
+        const [resume, discard] = notice.querySelectorAll('button');
+        discard.click();
+        const dialog = h.w.document.querySelector('[role="alertdialog"]');
+        assert.match(dialog.textContent, /Business & <Directory>/);
+        assert.match(dialog.textContent, /Previously imported content will be kept/);
+        assert.equal(h.requests.length, 1);
+        h.w.document.querySelector(`[data-${product}-wui-confirm-cancel]`).click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(notice.hidden, false);
+        assert.equal(h.requests.length, 1);
+        assert.equal(resume.disabled, false);
+        assert.equal(discard.disabled, false);
+        discard.click();
+        h.w.document.querySelector(`[data-${product}-wui-confirm-accept]`).click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.requests.at(-1).data.action, 'webilia_wp_demo_discard_import');
+        assert.equal(notice.hidden, true);
+        assert.equal(h.w.document.querySelector('[role="alertdialog"]'), null);
+        h.close();
+    });
+
     test(`${product} scoped importer advances from setup and completes without a native form submission`, () => {
         const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'All imported'});
         const h = harness([progress(20), complete], {pending: false}, true, product);
@@ -161,6 +218,44 @@ for (const product of ['lsdrc', 'plc']) {
         assert.equal(h.requests.at(-1).data.session, 'saved');
         assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-done-message`).textContent, 'Resumed');
         assert.equal(h.w.document.querySelector(`.${product}-wui-di__timeline-item`).classList.contains('is-done'), true);
+        h.close();
+    });
+}
+
+for (const stage of ['prepare', 'content', 'widgets', 'settings', 'customizer', 'finalize']) {
+    test(`Resume restores the content step and saved ${stage} progress with an Importing indicator`, () => {
+        const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'Imported'});
+        const h = harness([progress(40, {stage}), {httpError: {error: 'Connection lost'}}, complete], progress(20, {stage}), true, 'lsdrc');
+        const notice = h.w.document.querySelector('.notice');
+        const [resume, discard] = notice.querySelectorAll('button');
+        const log = h.w.document.querySelector('.js-lsdrc-wui-di-content-log');
+        const entry = h.w.document.createElement('li');
+        entry.textContent = 'Previous import log';
+        log.prepend(entry);
+        assert.equal(notice.querySelector('strong').textContent, 'Demo: Business & <Directory>');
+        assert.equal(notice.querySelector('directory'), null, 'Demo names are rendered as text');
+        resume.click();
+        assert.equal(h.w.document.querySelector('.js-lsdrc-wui-di-page').dataset.pageState, 'content');
+        assert.equal(h.w.document.querySelector('[data-step="content"]').style.display, 'flex');
+        assert.equal(resume.textContent, 'Importing');
+        assert.equal(resume.hidden, false);
+        assert.equal(resume.disabled, true);
+        assert.notEqual(resume.querySelector('.spinner').style.display, 'none');
+        assert.equal(discard.hidden, true);
+        assert.equal(notice.getAttribute('aria-busy'), 'true');
+        assert.equal(log.firstChild, entry, 'Resuming preserves existing logs');
+        assert.match(log.textContent, /40\/41/);
+        h.timers.shift().callback();
+        assert.equal(resume.textContent, 'Resume');
+        assert.equal(resume.disabled, false);
+        assert.equal(resume.querySelector('.spinner').style.display, 'none');
+        assert.equal(discard.hidden, false);
+        assert.match(log.textContent, /Connection lost/);
+        assert.equal(notice.querySelector('strong').textContent, 'Demo: Business & <Directory>', 'Network failures retain the saved demo');
+        resume.click();
+        assert.equal(h.requests.at(-1).data.session, 'saved');
+        assert.equal(h.w.document.querySelector('.js-lsdrc-wui-di-page').dataset.pageState, 'done');
+        assert.equal(resume.hidden, true);
         h.close();
     });
 }
