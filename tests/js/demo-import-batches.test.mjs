@@ -131,7 +131,8 @@ test('the friendly alert precedes the selection heading and hides while the impo
     const h = harness([progress(40), {httpError: {error: 'Connection lost'}}], progress(20), true, 'lsdrc');
     const select = h.w.document.querySelector('[data-step="select"]');
     const content = h.w.document.querySelector('[data-step="content"]');
-    assert.equal(select.firstElementChild, h.notice);
+    assert.equal(select.firstElementChild, h.notice.parentElement);
+    assert.equal(h.notice.parentElement.className, 'lsdrc-wui lsdrc-wui-sp-root');
     assert.equal(h.notice.className, 'lsdrc-wui-di-alert lsdrc-wui-di-warning lsdrc-wui-sp-alert lsdrc-wui-sp-info');
     assert.match(h.notice.textContent, /Your Business & <Directory> demo import is paused/);
     assert.match(h.notice.textContent, /Your imported content will be kept/);

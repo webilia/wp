@@ -42,8 +42,11 @@
     const recovery = document.createElement('div');
     recovery.append(error, resume, document.createTextNode(' '), discard);
     panel.append(demo, help, progress, recovery);
+    const noticeRoot = document.createElement('div');
+    noticeRoot.className = selector('wui wui-sp-root');
+    noticeRoot.append(panel);
     const selectStep = root.querySelector(selector('.js-wui-di-step-panel[data-step="select"]'));
-    (selectStep || root).prepend(panel);
+    (selectStep || root).prepend(noticeRoot);
     $(root).find(selector('.js-wui-di-content-restart')).remove();
 
     function updateView() {
