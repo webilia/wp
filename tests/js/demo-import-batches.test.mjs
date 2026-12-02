@@ -17,7 +17,7 @@ function harness(responses, status = {pending: false}, realUI = false, product =
     const scope = value => product ? value.replace(/\bwui\b/g, product + '-wui')
         .replace(/\bwui([A-Z])/g, product + 'Wui$1').replace(/WebiliaUI/g, product.toUpperCase() + 'WebiliaUI') : value;
     const dom = new JSDOM(scope(`<div class="js-wui-di-page" data-ajax-url="/admin-ajax.php" data-ajax-nonce="fresh">
-        <section class="js-wui-di-step-panel" data-step="select"><h2>Select The Demo</h2>
+        <section class="js-wui-di-step-panel" data-step="select"><div class="wui-di-admin-section-heading"><h2>Select The Demo</h2></div>
         <form class="js-wui-di-import-form" data-selected="0" data-demo-name="Starter"><button class="js-wui-di-import-button">Import</button></form></section>
         <button class="js-wui-di-setup-continue">Continue</button><button class="js-wui-di-content-restart">Restart</button>
         <a class="js-wui-di-step-nav" href="#select">Select The Demo</a>
@@ -131,14 +131,19 @@ test('the friendly alert precedes the selection heading and hides while the impo
     const h = harness([progress(40), {httpError: {error: 'Connection lost'}}], progress(20), true, 'lsdrc');
     const select = h.w.document.querySelector('[data-step="select"]');
     const content = h.w.document.querySelector('[data-step="content"]');
-    assert.equal(select.firstElementChild, h.notice.parentElement);
+    const heading = select.querySelector('.lsdrc-wui-di-admin-section-heading');
+    assert.equal(select.firstElementChild, heading);
+    assert.equal(heading.firstElementChild, h.notice.parentElement);
+    assert.equal(h.notice.parentElement.nextElementSibling.tagName, 'H2');
     assert.equal(h.notice.parentElement.className, 'lsdrc-wui lsdrc-wui-sp-root');
     assert.equal(h.notice.className, 'lsdrc-wui-di-alert lsdrc-wui-di-warning lsdrc-wui-sp-alert lsdrc-wui-sp-info');
     assert.match(h.notice.textContent, /Your Business & <Directory> demo import is paused/);
     assert.match(h.notice.textContent, /Your imported content will be kept/);
     assert.equal(h.notice.hidden, false);
+    assert.equal(h.notice.parentElement.hidden, false);
     h.resume.click();
     assert.equal(h.notice.hidden, true);
+    assert.equal(h.notice.parentElement.hidden, true);
     assert.equal(h.notice.style.display, 'none');
     assert.equal(content.contains(h.resume), true, 'Running and recovery controls remain available with the log');
     h.timers.shift().callback();

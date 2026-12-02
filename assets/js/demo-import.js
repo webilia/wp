@@ -46,12 +46,14 @@
     noticeRoot.className = selector('wui wui-sp-root');
     noticeRoot.append(panel);
     const selectStep = root.querySelector(selector('.js-wui-di-step-panel[data-step="select"]'));
-    (selectStep || root).prepend(noticeRoot);
+    const heading = selectStep && selectStep.querySelector(selector('.wui-di-admin-section-heading'));
+    (heading || selectStep || root).prepend(noticeRoot);
     $(root).find(selector('.js-wui-di-content-restart')).remove();
 
     function updateView() {
         const step = root.dataset.pageState || 'select';
         panel.hidden = !pending || step !== 'select';
+        noticeRoot.hidden = panel.hidden;
         $(panel).toggle(!panel.hidden);
         recovery.hidden = !pending;
         if (step === 'content') {
