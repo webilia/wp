@@ -147,6 +147,8 @@ check($GLOBALS['scripts']['webilia-wp-demo-import']['url'] === 'https://site.tes
 check(in_array('webilia-ui-v1-modal', $GLOBALS['scripts']['webilia-wp-demo-import']['deps'], true), 'Discard confirmation loads the shared modal before the batch adapter.');
 check($GLOBALS['localized']['webiliaWPImportConfig'] === ['className' => 'wui', 'ui' => 'WebiliaUI', 'labels' => 'webiliaWPImportLabels'], 'PHP supplies the browser symbols so private builds can scope the shared batch adapter.');
 check($GLOBALS['styles']['webilia-wp-demo-import']['url'] === 'https://cdn.test/ui/dist/wordpress/css/demo-import.css', 'Demo adapter CSS is served by UI.');
+check($GLOBALS['styles']['webilia-ui-v1-settings-panel']['url'] === 'https://cdn.test/ui/dist/css/settings-panel.css', 'Recovery notice reuses the shared settings information-alert stylesheet.');
+check(!isset($GLOBALS['scripts']['webilia-ui-v1-settings-panel']), 'Reusing alert CSS does not initialize the settings controller.');
 ob_start(); $boot->admin_page(); $html = ob_get_clean();
 check(strpos($html, 'webilia_wp_demo_start_import') !== false && strpos($html, 'js-wui-di-page') !== false, 'WP controller renders shared demo view.');
 echo "Theme-tools WordPress checks passed.\n";

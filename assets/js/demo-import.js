@@ -13,11 +13,13 @@
     let saved = {};
     let lastLog = '';
     const panel = document.createElement('div');
-    panel.className = 'notice notice-info';
+    panel.className = selector('wui-di-alert wui-di-warning wui-sp-alert wui-sp-info');
     panel.hidden = true;
     const demo = document.createElement('p');
     const demoName = document.createElement('strong');
     demo.append(demoName);
+    const help = document.createElement('p');
+    help.textContent = labels.resume_help;
     const progress = document.createElement('p');
     progress.setAttribute('role', 'status');
     progress.setAttribute('aria-live', 'polite');
@@ -37,18 +39,35 @@
     discard.className = 'button';
     discard.textContent = labels.discard;
     discard.hidden = true;
-    panel.append(demo, progress, error, resume, document.createTextNode(' '), discard);
-    root.prepend(panel);
+    const recovery = document.createElement('div');
+    recovery.append(error, resume, document.createTextNode(' '), discard);
+    panel.append(demo, help, progress, recovery);
+    const selectStep = root.querySelector(selector('.js-wui-di-step-panel[data-step="select"]'));
+    (selectStep || root).prepend(panel);
     $(root).find(selector('.js-wui-di-content-restart')).remove();
+
+    function updateView() {
+        const step = root.dataset.pageState || 'select';
+        panel.hidden = !pending || step !== 'select';
+        $(panel).toggle(!panel.hidden);
+        recovery.hidden = !pending;
+        if (step === 'content') {
+            const content = root.querySelector(selector('.js-wui-di-step-panel[data-step="content"]'));
+            const footer = content && content.querySelector(selector('.wui-di__footer-actions'));
+            const target = footer || content;
+            if (target && recovery.parentElement !== target) target.append(recovery);
+        } else if (recovery.parentElement !== panel) panel.append(recovery);
+    }
+    new MutationObserver(updateView).observe(root, {attributes: true, attributeFilter: ['data-page-state']});
+    updateView();
 
     function render(data) {
         saved = Object.assign({}, saved, data);
         data = saved;
         if (typeof data.pending === 'boolean') pending = data.pending;
         if (data.session) session = data.session;
-        panel.hidden = false;
         demo.hidden = !data.demo;
-        demoName.textContent = (labels.demo || '%s').replace('%s', data.demo || '');
+        demoName.textContent = (labels.paused_demo || labels.demo || '%s').replace('%s', () => data.demo || '');
         if (data.counts) {
             const stage = labels['batch_stage_' + data.stage] || data.stage;
             const values = [stage, data.processed, data.total, data.counts.successful, data.counts.skipped, data.counts.failed];
@@ -61,6 +80,7 @@
         resumeText.textContent = running ? labels.importing : labels.resume;
         $(spinner).toggle(running);
         panel.setAttribute('aria-busy', String(running));
+        updateView();
         $(root).find(selector('.js-wui-di-content-stage-label')).text(progress.textContent);
         $(root).find(selector('.js-wui-di-content-context')).text(data.demo || '');
         if (root.dataset.pageState === 'content') {
@@ -128,6 +148,7 @@
         $(root).find(selector('.js-wui-di-step-panel')).hide().removeClass('is-active is-entering');
         $(root).find(selector('.js-wui-di-step-panel[data-step="' + step + '"]')).css('display', 'flex').addClass('is-active');
         root.dataset.pageState = step;
+        updateView();
     }
 
     function showCompleted(response) {
@@ -150,7 +171,8 @@
     discard.addEventListener('click', async () => {
         if (running || discard.disabled) return;
         resume.disabled = discard.disabled = true;
-        const message = [demoName.textContent, labels.discard_confirm].filter(Boolean).join(' ');
+        const name = saved.demo ? (labels.demo || '%s').replace('%s', () => saved.demo) : '';
+        const message = [name, labels.discard_confirm].filter(Boolean).join(' ');
         const modal = window[config.ui].modal;
         const confirmed = modal && typeof modal.confirm === 'function'
             ? await modal.confirm({title: labels.discard_title, message, confirmLabel: labels.discard,

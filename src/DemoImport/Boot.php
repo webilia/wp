@@ -1046,6 +1046,9 @@ class Boot extends Base
         if (!$this->is_demo_import_page() || !current_user_can((string) $this->get_config('admin_page.capability', 'manage_options'))) return;
         \Webilia\UI\WordPress\Assets::enqueue(['demo-import', 'modal'], (string) $this->get_config('ui_url', ''));
         $ui_url = rtrim((string) $this->get_config('ui_url', ''), '/');
+        // The shared information alert is part of the settings stylesheet.
+        wp_enqueue_style('webilia-ui-v1-settings-panel', $ui_url . '/dist/css/settings-panel.css',
+            ['webilia-ui-v1-tokens'], \Webilia\UI\Version::VALUE);
         wp_enqueue_style('webilia-wp-demo-import', $ui_url . '/dist/wordpress/css/demo-import.css',
             ['webilia-ui-v1-demo-import'], \Webilia\UI\Version::VALUE);
         $handle = 'webilia-wp-demo-import';
@@ -1398,6 +1401,10 @@ class Boot extends Base
             'resume' => esc_html__('Resume', $this->text_domain()),
             'importing' => esc_html__('Importing', $this->text_domain()),
             'demo' => esc_html__('Demo: %s', $this->text_domain()),
+            'paused_demo' => esc_html__('Your %s demo import is paused.', $this->text_domain()),
+            'resume_help' => esc_html__(
+                'Select Resume to pick up where you left off, or Discard to start a new import. Your imported content will be kept.',
+                $this->text_domain()),
             'discard' => esc_html__('Discard', $this->text_domain()),
             'discard_title' => esc_html__('Discard import?', $this->text_domain()),
             'discard_confirm' => esc_html__('Discard the pending import? Previously imported content will be kept.', $this->text_domain()),
