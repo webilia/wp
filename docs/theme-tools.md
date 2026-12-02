@@ -148,9 +148,11 @@ private seekable record file once; JSON/serialized files are decoded once. Batch
 their saved byte cursor, avoiding repeated source-file parsing or loading earlier records.
 
 On an error, automatic requests stop and the page offers **Resume** and **Discard**. Resume opens
-the content import step with batch progress in its log. The notice identifies the saved demo and
-shows **Importing** with a spinner while requests run. The recovery notice appears above the demo
-selection heading and hides when the import step opens; recovery controls stay with the import log.
+the content import step with batch progress in its log. The notice identifies the saved demo above
+the demo selection heading and hides when the import step opens. Recovery controls stay with the
+import log after an error and hide while requests run; there is no **Importing** button. Errors appear
+in the log without a duplicate footer alert. The consuming theme styles the importer-specific notice
+classes; the importer does not load the settings panel stylesheet for this notice.
 Discard asks for confirmation, keeps imported content and removes the notice after the pending
 session is cleared successfully. Resume continues
 with the next unprocessed record; a record that returned an import error is counted as failed and is
@@ -165,7 +167,8 @@ expired records are recovered atomically. This requires connection-affine MySQL/
 on the WordPress writer; failure to acquire the guard stops the import. If a worker dies **inside** a
 record or lifecycle callback, its side effects may be uncertain. Such a session stops for inspection
 and disables Resume to avoid silently duplicating effects; Discard remains available. Legacy stage-only
-checkpoints and recovered locks without checkpoints also require inspection before Discard.
+checkpoints and recovered locks without checkpoints also require inspection before Discard. Their
+status explains why Resume is unavailable without inventing processed-record counts.
 
 After all stages finish, WXR remapping/cleanup and completion hooks run once under the same lock.
 Finalization clears the session and temporary files. A short-lived completion receipt lets a lost

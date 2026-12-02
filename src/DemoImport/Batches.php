@@ -119,15 +119,25 @@ trait Batches
      */
     protected function batch_response(array $data): array
     {
-        $counts = $data['counts'] ?? ['successful' => 0, 'skipped' => 0, 'failed' => 0];
+        $counts = $data['counts'] ?? null;
+        $resumable = !empty($data['id']) && empty($data['in_progress']);
+        $error = $data['error'] ?? '';
+        if ($data && !$resumable && $error === '')
+        {
+            if (empty($data['id']))
+                $error = __('This import has no saved batch checkpoint and cannot be resumed safely.', $this->text_domain());
+            else $error = __('A record or callback was interrupted. Inspect the partial import before discarding this session.',
+                $this->text_domain());
+        }
+
         $total = 0;
         foreach ($data['records'] ?? [] as $records) $total += $records['total'];
         return [
             'pending' => (bool) $data, 'status' => ($data['stage'] ?? '') === 'finalize' ? 'afterAllImportAJAX' : 'newAJAX',
             'session' => $data['id'] ?? '', 'demo' => $data['selected']['import_file_name'] ?? $data['selected']['key'] ?? '',
             'stage' => $data['stage'] ?? 'prepare', 'offset' => $data['offset'] ?? 0, 'batch_size' => 20,
-            'processed' => array_sum($counts), 'total' => $total, 'counts' => $counts,
-            'error' => $data['error'] ?? '', 'resumable' => empty($data['in_progress']),
+            'processed' => $counts ? array_sum($counts) : 0, 'total' => $total, 'counts' => $counts,
+            'error' => $error, 'resumable' => $resumable,
         ];
     }
 

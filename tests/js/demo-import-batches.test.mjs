@@ -21,7 +21,7 @@ function harness(responses, status = {pending: false}, realUI = false, product =
         <form class="js-wui-di-import-form" data-selected="0" data-demo-name="Starter"><button class="js-wui-di-import-button">Import</button></form></section>
         <button class="js-wui-di-setup-continue">Continue</button><button class="js-wui-di-content-restart">Restart</button>
         <a class="js-wui-di-step-nav" href="#select">Select The Demo</a>
-        <div class="js-wui-di-step-panel" data-step="content"><ul class="js-wui-di-content-log"></ul></div>
+        <div class="js-wui-di-step-panel" data-step="content"><ul class="js-wui-di-content-log"></ul><div class="wui-di__footer-actions"></div></div>
         <div class="js-wui-di-step-panel" data-step="done"><h2 class="js-wui-di-done-title"></h2><p class="js-wui-di-done-message"></p></div>
         <li class="wui-di__timeline-item"></li>
         </div>`), {runScripts: 'outside-only', url: 'https://site.test/'});
@@ -31,7 +31,8 @@ function harness(responses, status = {pending: false}, realUI = false, product =
     w.requestAnimationFrame = callback => callback();
     w.webiliaWPImportLabels = {resume: 'Resume', importing: 'Importing', demo: 'Demo: %s', discard: 'Discard', progress: '%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.',
         pending: 'Pending import', discard_title: 'Discard import?', discard_confirm: 'Previously imported content will be kept.',
-        paused_demo: 'Your %s demo import is paused.', resume_help: 'Resume to continue, or Discard to start again. Your imported content will be kept.',
+        paused_demo: 'Your import of %s is paused.', resume_help: 'Resume to continue, or Discard to start again. Your imported content will be kept.',
+        resume_unavailable: 'Resume is unavailable. Discard keeps previously imported content.',
         cancel: 'Cancel', close: 'Close dialog', error_connection: 'Connection failed'};
     if (product) {
         w.webiliaWPImportConfig = {className: scope('wui'), ui: scope('WebiliaUI'), labels: product + 'webiliaWPImportLabels'};
@@ -101,8 +102,8 @@ test('failure stops requests; Resume uses saved state and Discard preserves cont
     buttons[0].click();
     assert.equal(h.requests.at(-1).data.session, 'saved');
     assert.equal(h.requests.at(-1).data.selected, undefined);
-    assert.equal(buttons[0].hidden, false);
-    assert.equal(buttons[0].textContent, 'Importing');
+    assert.equal(buttons[0].hidden, true);
+    assert.equal(buttons[0].style.display, 'none');
     assert.equal(buttons[0].disabled, true);
     h.close();
     const restored = harness([], failed);
@@ -127,33 +128,50 @@ test('page reload offers recovery and blocks changing demos until discard', () =
     h.close();
 });
 
+test('Placora explains legacy recovery without showing invented progress or a duplicated demo suffix', () => {
+    const h = harness([], {pending: true, demo: 'Placora Civic Demo', stage: 'prepare', processed: 0, total: 0,
+        counts: null, error: 'This import has no saved batch checkpoint.', resumable: false}, true, 'plc');
+    assert.equal(h.notice.querySelector('strong').textContent, 'Your import of Placora Civic Demo is paused.');
+    assert.equal(h.resume.disabled, true);
+    assert.equal(h.discard.disabled, false);
+    assert.match(h.notice.textContent, /Resume is unavailable/);
+    assert.match(h.notice.querySelector('[role="alert"]').textContent, /no saved batch checkpoint/);
+    assert.equal(h.notice.querySelector('[role="status"]').textContent, '');
+    assert.equal(h.requests.length, 1, 'Status inspection does not resume or discard the legacy import');
+    h.close();
+});
+
 test('the friendly alert precedes the selection heading and hides while the import step is visible', async () => {
     const h = harness([progress(40), {httpError: {error: 'Connection lost'}}], progress(20), true, 'lsdrc');
     const select = h.w.document.querySelector('[data-step="select"]');
     const content = h.w.document.querySelector('[data-step="content"]');
     const heading = select.querySelector('.lsdrc-wui-di-admin-section-heading');
     assert.equal(select.firstElementChild, heading);
-    assert.equal(heading.firstElementChild, h.notice.parentElement);
-    assert.equal(h.notice.parentElement.nextElementSibling.tagName, 'H2');
-    assert.equal(h.notice.parentElement.className, 'lsdrc-wui lsdrc-wui-sp-root');
-    assert.equal(h.notice.className, 'lsdrc-wui-di-alert lsdrc-wui-di-warning lsdrc-wui-sp-alert lsdrc-wui-sp-info');
-    assert.match(h.notice.textContent, /Your Business & <Directory> demo import is paused/);
+    assert.equal(heading.firstElementChild, h.notice);
+    assert.equal(h.notice.nextElementSibling.tagName, 'H2');
+    assert.equal(h.notice.className, 'lsdrc-wui-di-alert lsdrc-wui-di-warning');
+    assert.equal(h.resume.className, 'lsdrc-wui-di-primary-button');
+    assert.equal(h.discard.className, 'lsdrc-wui-button lsdrc-wui-button--secondary lsdrc-wui-di-secondary-button');
+    assert.match(h.notice.textContent, /Your import of Business & <Directory> is paused/);
     assert.match(h.notice.textContent, /Your imported content will be kept/);
     assert.equal(h.notice.hidden, false);
-    assert.equal(h.notice.parentElement.hidden, false);
     h.resume.click();
     assert.equal(h.notice.hidden, true);
-    assert.equal(h.notice.parentElement.hidden, true);
     assert.equal(h.notice.style.display, 'none');
+    assert.equal(h.discard.style.display, 'none');
     assert.equal(content.contains(h.resume), true, 'Running and recovery controls remain available with the log');
     h.timers.shift().callback();
     assert.equal(h.notice.hidden, true);
     assert.equal(h.resume.disabled, false);
-    assert.match(content.textContent, /Connection lost/);
+    assert.notEqual(h.discard.style.display, 'none');
+    assert.match(content.querySelector('.js-lsdrc-wui-di-content-log').textContent, /Connection lost/);
+    assert.equal(content.querySelectorAll('[role="alert"]').length, 0, 'Errors stay in the log instead of the footer');
+    assert.equal(content.querySelector('.lsdrc-wui-di__footer-actions').contains(h.resume), true);
     h.w.document.querySelector('.js-lsdrc-wui-di-step-nav').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(h.notice.hidden, false);
     assert.equal(h.notice.contains(h.resume), true);
+    assert.match(h.notice.querySelector('[role="alert"]').textContent, /Connection lost/);
     h.close();
 });
 
@@ -236,6 +254,9 @@ for (const product of ['lsdrc', 'plc']) {
         assert.equal(event.isDefaultPrevented(), true);
         h.w.document.querySelector(`.js-${product}-wui-di-setup-continue`).click();
         assert.equal(h.requests.length, 2);
+        assert.equal(h.resume.hidden, true);
+        assert.equal(h.resume.style.display, 'none');
+        assert.equal(h.resume.parentElement.hidden, true);
         h.timers.shift().callback();
         assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-page`).dataset.pageState, 'done');
         assert.match(h.w.document.querySelector('[role="status"]').textContent, /41\/41/);
@@ -258,7 +279,7 @@ for (const product of ['lsdrc', 'plc']) {
 }
 
 for (const stage of ['prepare', 'content', 'widgets', 'settings', 'customizer', 'finalize']) {
-    test(`Resume restores the content step and saved ${stage} progress with an Importing indicator`, () => {
+    test(`Resume restores the content step and saved ${stage} progress without an Importing button`, () => {
         const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'Imported'});
         const h = harness([progress(40, {stage}), {httpError: {error: 'Connection lost'}}, complete], progress(20, {stage}), true, 'lsdrc');
         const notice = h.notice;
@@ -267,16 +288,19 @@ for (const stage of ['prepare', 'content', 'widgets', 'settings', 'customizer', 
         const entry = h.w.document.createElement('li');
         entry.textContent = 'Previous import log';
         log.prepend(entry);
-        assert.equal(notice.querySelector('strong').textContent, 'Your Business & <Directory> demo import is paused.');
+        assert.equal(notice.querySelector('strong').textContent, 'Your import of Business & <Directory> is paused.');
         assert.equal(notice.querySelector('directory'), null, 'Demo names are rendered as text');
         resume.click();
         assert.equal(h.w.document.querySelector('.js-lsdrc-wui-di-page').dataset.pageState, 'content');
         assert.equal(h.w.document.querySelector('[data-step="content"]').style.display, 'flex');
         assert.equal(notice.hidden, true);
-        assert.equal(resume.textContent, 'Importing');
-        assert.equal(resume.hidden, false);
+        assert.equal(resume.textContent, 'Resume');
+        assert.equal(resume.hidden, true);
+        assert.equal(resume.style.display, 'none');
         assert.equal(resume.disabled, true);
-        assert.notEqual(resume.querySelector('.spinner').style.display, 'none');
+        const requestCount = h.requests.length;
+        resume.click();
+        assert.equal(h.requests.length, requestCount, 'Importing cannot start another request loop');
         assert.equal(discard.hidden, true);
         assert.equal(notice.getAttribute('aria-busy'), 'true');
         assert.equal(log.firstChild, entry, 'Resuming preserves existing logs');
@@ -284,10 +308,11 @@ for (const stage of ['prepare', 'content', 'widgets', 'settings', 'customizer', 
         h.timers.shift().callback();
         assert.equal(resume.textContent, 'Resume');
         assert.equal(resume.disabled, false);
-        assert.equal(resume.querySelector('.spinner').style.display, 'none');
+        assert.equal(resume.hidden, false);
+        assert.notEqual(resume.style.display, 'none');
         assert.equal(discard.hidden, false);
         assert.match(log.textContent, /Connection lost/);
-        assert.equal(notice.querySelector('strong').textContent, 'Your Business & <Directory> demo import is paused.', 'Network failures retain the saved demo');
+        assert.equal(notice.querySelector('strong').textContent, 'Your import of Business & <Directory> is paused.', 'Network failures retain the saved demo');
         resume.click();
         assert.equal(h.requests.at(-1).data.session, 'saved');
         assert.equal(h.w.document.querySelector('.js-lsdrc-wui-di-page').dataset.pageState, 'done');
