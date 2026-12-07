@@ -1967,8 +1967,12 @@ class WXRImporter extends \WP_Importer {
 	 * @return array|WP_Error Local file location details on success, WP_Error otherwise
 	 */
 	protected function fetch_remote_file( $url, $post ) {
-		// extract the file name and extension from the url
-		$file_name = basename( $url );
+		// Check WordPress's allowed file types before creating a public upload.
+		$file_name = basename( (string) wp_parse_url( $url, PHP_URL_PATH ) );
+		$file_type = wp_check_filetype( $file_name );
+		if ( $file_name !== '' && ! $file_type['ext'] && ! current_user_can( 'unfiltered_upload' ) ) {
+			return new WP_Error( 'wxr_importer.attachment_type_not_allowed', __( 'WordPress does not allow this file type.', 'wordpress-importer' ) );
+		}
 
 		// get placeholder file in the upload dir with a unique, sanitized filename
 		$upload = wp_upload_bits( $file_name, 0, '', $post['upload_date'] );

@@ -35,7 +35,8 @@ function post_exists($title, $content = '', $date = '') {
     return 0;
 }
 function get_post_type_object($type) {
-    return $type === 'post' ? (object) ['labels' => (object) ['singular_name' => 'Post']] : null;
+    $types = array_merge(['post', 'attachment'], $GLOBALS['demo_post_types'] ?? []);
+    return in_array($type, $types, true) ? (object) ['labels' => (object) ['singular_name' => $type]] : null;
 }
 function wp_insert_post($post, $error = false) {
     $GLOBALS['insert_attempts'][] = $post['import_id'];
@@ -48,3 +49,9 @@ function wp_insert_post($post, $error = false) {
 function maybe_unserialize($value) { return $value; }
 function add_post_meta($id, $key, $value) { $GLOBALS['post_meta'][$id][$key] = $value; }
 function update_post_meta($id, $key, $value) { $GLOBALS['post_meta'][$id][$key] = $value; }
+function wp_parse_url($url, $component = -1) { return parse_url($url, $component); }
+function wp_check_filetype($filename) { return ['ext' => pathinfo($filename, PATHINFO_EXTENSION) === 'jpg' ? 'jpg' : false]; }
+function wp_upload_bits($name, $deprecated, $bits, $time) {
+    $GLOBALS['upload_attempts'][] = $name;
+    return ['error' => 'Fixture uploads directory is not writable.'];
+}

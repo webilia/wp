@@ -192,6 +192,51 @@ check(isset($seen['settings'], $seen['customizer'], $seen['finalize']), 'Every s
 check($events === ['content', 'widgets', 'after'], 'All callbacks still run once after resuming.');
 unset($GLOBALS['fail_post'], $GLOBALS['hooks']['wxr_importer.pre_process.post']);
 
+// Blocked attachments and configured optional post types are warnings before any mutation.
+$GLOBALS['imported_posts'] = $GLOBALS['insert_attempts'] = $GLOBALS['upload_attempts'] = [];
+$GLOBALS['capabilities']['unfiltered_upload'] = false;
+$events = [];
+$attachmentURL = '<wp:attachment_url>https://files.test/icons/award.svg?version=2</wp:attachment_url>';
+$allowedURL = '<wp:attachment_url>https://files.test/icons/photo.jpg?version=2</wp:attachment_url>';
+$xml = preg_replace_callback('~<item>.*?</item>~s', static function ($matches) use ($attachmentURL, $allowedURL) {
+    $item = $matches[0];
+    if (strpos($item, '<wp:post_id>2</wp:post_id>') !== false)
+        return str_replace('<wp:post_type>post</wp:post_type>', '<wp:post_type>attachment</wp:post_type>' . $attachmentURL, $item);
+    if (strpos($item, '<wp:post_id>3</wp:post_id>') !== false)
+        return str_replace('<wp:post_type>post</wp:post_type>', '<wp:post_type>listdom-plan</wp:post_type>', $item);
+    if (strpos($item, '<wp:post_id>21</wp:post_id>') !== false)
+        return str_replace('<wp:post_type>post</wp:post_type>', '<wp:post_type>attachment</wp:post_type>' . $allowedURL, $item);
+    if (strpos($item, '<wp:post_id>22</wp:post_id>') !== false)
+        return str_replace('<wp:post_type>post</wp:post_type>', '<wp:post_type>required-type</wp:post_type>', $item);
+    return $item;
+}, batchXML(24));
+$config = batchConfig(['key' => 'asset-warnings', 'local_import_file' => batchFile($xml)], $events);
+$config['optional_post_types'] = ['listdom-plan'];
+$first = batchRequest(new BatchProbe($config));
+check($first->status === 200 && $first->data['warning_count'] === 2 && $first->data['processed'] === 20, 'Blocked attachments and missing optional post types continue within the same batch.');
+check($first->data['batch']['counts'] === ['successful' => 18, 'skipped' => 2, 'failed' => 0], 'The first batch reports only its own skips.');
+check(strpos($first->data['batch']['warnings'][0], 'award.svg') !== false && strpos($first->data['batch']['warnings'][1], 'listdom-plan') !== false, 'Warnings explain the specific assets skipped.');
+check($GLOBALS['upload_attempts'] === [], 'Blocked SVGs never reach the upload directory.');
+$failed = batchRequest(new BatchProbe($config), ['session' => $first->data['session']]);
+check($failed->status === 500 && $failed->data['batch']['counts'] === ['successful' => 0, 'skipped' => 0, 'failed' => 1], 'An allowed extension with a directory failure still pauses and reports only this batch.');
+check($GLOBALS['upload_attempts'] === ['photo.jpg'], 'A URL query does not change the upload filename.');
+$failed = batchRequest(new BatchProbe($config), ['session' => $first->data['session']]);
+check($failed->status === 500 && strpos($failed->data['error'], 'required-type') !== false, 'An undeclared missing post type still stops the import.');
+$resumed = batchRequest(new BatchProbe($config), ['session' => $first->data['session']]);
+check($resumed->data['stage'] === 'widgets' && $resumed->data['batch']['stage'] === 'content', 'The last content batch is labeled content when the next stage is widgets.');
+check($resumed->data['batch']['counts'] === ['successful' => 2, 'skipped' => 0, 'failed' => 0], 'Previous warnings and failures do not repeat in a clean batch.');
+$last = batchFinish(new BatchProbe($config), $resumed);
+check($last->data['title'] === 'Import completed with warnings' && $last->data['warning_count'] === 2 && $last->data['batch'] === null, 'Completion preserves the skip warning total without logging a phantom batch.');
+check($last->data['counts'] === ['successful' => 20, 'skipped' => 2, 'failed' => 2], 'Completion counts include each record once.');
+
+$GLOBALS['imported_posts'] = [];
+$GLOBALS['demo_post_types'] = ['listdom-plan'];
+$config = batchConfig(['key' => 'registered-plan', 'local_import_file' => batchFile(str_replace('<wp:post_type>post', '<wp:post_type>listdom-plan', batchXML(1)))], $events);
+$config['optional_post_types'] = ['listdom-plan'];
+$last = batchFinish(new BatchProbe($config));
+check($last->data['warning_count'] === 0 && $last->data['counts']['successful'] === 1, 'An optional post type is imported when registered.');
+unset($GLOBALS['demo_post_types'], $GLOBALS['capabilities']['unfiltered_upload']);
+
 // User isolation, discard, permission checks, missing files, and uncertain interruption.
 $events = [];
 $config = batchConfig(['key' => 'discard', 'local_import_file' => batchFile(batchXML(41))], $events);
