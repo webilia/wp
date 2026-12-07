@@ -11,7 +11,9 @@ const shared = await readFile(resolve(process.env.WEBILIA_UI_PATH || resolve(roo
 const modal = await readFile(resolve(process.env.WEBILIA_UI_PATH || resolve(root, '../webilia-ui'), 'dist/js/modal.js'), 'utf8');
 function progress(n, extra = {}) {
     return {pending: true, session: 'saved', demo: 'Business & <Directory>', status: 'newAJAX', stage: 'content', processed: n, total: 41,
-        counts: {successful: n, skipped: 0, failed: 0}, resumable: true, ...extra};
+        counts: {successful: n, skipped: 0, failed: 0},
+        batch: {stage: 'content', counts: {successful: Math.min(n, 20), skipped: 0, failed: 0}, warnings: []},
+        resumable: true, ...extra};
 }
 function harness(responses, status = {pending: false}, realUI = false, product = '') {
     const scope = value => product ? value.replace(/\bwui\b/g, product + '-wui')
@@ -30,6 +32,7 @@ function harness(responses, status = {pending: false}, realUI = false, product =
     w.jQuery = $;
     w.requestAnimationFrame = callback => callback();
     w.webiliaWPImportLabels = {resume: 'Resume', importing: 'Importing', demo: 'Demo: %s', discard: 'Discard', progress: '%1$s: %2$d/%3$d processed; %4$d successful, %5$d skipped, %6$d failed.',
+        batch_progress: '%1$s batch: %2$d successful, %3$d skipped, %4$d failed.',
         pending: 'Pending import', discard_title: 'Discard import?', discard_confirm: 'Previously imported content will be kept.',
         paused_demo: 'Your import of %s is paused.', resume_help: 'Resume to continue, or Discard to start again. Your imported content will be kept.',
         resume_unavailable: 'Resume is unavailable. Discard keeps previously imported content.',
@@ -209,6 +212,27 @@ test('malformed server responses stop instead of creating an endless batch loop'
     h.close();
 });
 
+test('each log row uses its batch counts, while overall progress remains cumulative', () => {
+    const first = progress(20, {
+        counts: {successful: 19, skipped: 1, failed: 0},
+        batch: {stage: 'content', counts: {successful: 19, skipped: 1, failed: 0}, warnings: ['Record 3 skipped (award.svg).']}
+    });
+    const next = progress(40, {stage: 'widgets', counts: {successful: 39, skipped: 1, failed: 0}});
+    const done = progress(40, {status: 'completed', pending: false, batch: null, title: 'Import completed with warnings'});
+    const h = harness([first, next, done]);
+    h.adapter.request({data: {action: 'import_demo_data', selected: 0}});
+    h.timers.shift().callback();
+    assert.match(h.w.document.querySelector('[role="status"]').textContent, /widgets: 40\/41 processed; 39 successful, 1 skipped/);
+    h.timers.shift().callback();
+    const log = h.w.document.querySelector('.js-wui-di-content-log');
+    assert.deepEqual(Array.from(log.children, item => item.textContent), [
+        'content batch: 19 successful, 1 skipped, 0 failed.',
+        'Record 3 skipped (award.svg).',
+        'content batch: 20 successful, 0 skipped, 0 failed.'
+    ]);
+    h.close();
+});
+
 test('real shared UI completes through the batch adapter', () => {
     const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'All imported'});
     const h = harness([progress(20), complete], {pending: false}, true);
@@ -304,7 +328,7 @@ for (const stage of ['prepare', 'content', 'widgets', 'settings', 'customizer', 
         assert.equal(discard.hidden, true);
         assert.equal(notice.getAttribute('aria-busy'), 'true');
         assert.equal(log.firstChild, entry, 'Resuming preserves existing logs');
-        assert.match(log.textContent, /40\/41/);
+        assert.match(log.textContent, /content batch: 20 successful/);
         h.timers.shift().callback();
         assert.equal(resume.textContent, 'Resume');
         assert.equal(resume.disabled, false);

@@ -11,7 +11,7 @@
     let running = false;
     let checking = true;
     let saved = {};
-    let lastLog = '';
+    let lastError = '';
     const panel = document.createElement('div');
     panel.className = selector('wui-di-alert wui-di-warning');
     panel.hidden = true;
@@ -60,6 +60,7 @@
     updateView();
 
     function render(data) {
+        const batch = data.batch;
         saved = Object.assign({}, saved, data);
         data = saved;
         if (typeof data.pending === 'boolean') pending = data.pending;
@@ -86,15 +87,23 @@
             $(root).find(selector('.wui-di__timeline-item[data-step="content"]'))
                 .toggleClass('is-processing', running).toggleClass('is-error', !!data.error);
         }
-        const message = [data.counts ? progress.textContent : '', data.error].filter(Boolean).join(' ');
-        if (message && message !== lastLog) {
-            const entry = document.createElement('li');
-            entry.className = selector('wui-di__stage-log-item') + (data.error ? ' is-error' : ' is-info');
-            entry.textContent = message;
-            $(root).find(selector('.js-wui-di-content-log')).append(entry);
-            lastLog = message;
+        if (batch && batch.counts) {
+            const stage = labels['batch_stage_' + batch.stage] || batch.stage;
+            const values = [stage, batch.counts.successful, batch.counts.skipped, batch.counts.failed];
+            const message = (labels.batch_progress || '').replace(/%([1-4])\$[sd]/g, (_, n) => String(values[n - 1]));
+            appendLog(message, batch.counts.failed > 0);
+            (batch.warnings || []).forEach(warning => appendLog(warning));
         }
+        if (data.error && data.error !== lastError) appendLog(data.error, true);
+        lastError = data.error || '';
         // The shared UI's restart starts its plugin queue again; recovery uses the saved session instead.
+    }
+
+    function appendLog(message, failed = false) {
+        const entry = document.createElement('li');
+        entry.className = selector('wui-di__stage-log-item') + (failed ? ' is-error' : ' is-info');
+        entry.textContent = message;
+        $(root).find(selector('.js-wui-di-content-log')).append(entry);
     }
 
     function send(data, config = {}) {
@@ -127,8 +136,8 @@
                     deferred.reject(xhr);
                     return;
                 }
-                render(response);
                 if (response.status !== 'completed') {
+                    render(response);
                     window.setTimeout(next, 500);
                     return;
                 }
@@ -186,7 +195,7 @@
             pending = false;
             session = '';
             saved = {};
-            lastLog = '';
+            lastError = '';
             render(response);
             panel.hidden = true;
             $(root).find(selector('.js-wui-di-import-button, .js-wui-di-setup-back, .js-wui-di-setup-continue')).prop('disabled', false);

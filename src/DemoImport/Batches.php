@@ -5,6 +5,8 @@ use Webilia\WP\DemoImport\Importer\WPImporterLogger;
 
 trait Batches
 {
+    /** @var array<mixed> Counts and warnings for the current request. */
+    private $current_batch = [];
     /**
      * Restore the native WXR processor for this request.
      * @param array<mixed> $state
@@ -28,6 +30,7 @@ trait Batches
     protected function ajax_batch_request(string $operation = 'next'): void
     {
         $this->verify_ajax_call();
+        $this->current_batch = [];
         if ($operation === 'status')
         {
             $data = $this->get_import_data();
@@ -138,6 +141,7 @@ trait Batches
             'stage' => $data['stage'] ?? 'prepare', 'offset' => $data['offset'] ?? 0, 'batch_size' => 20,
             'processed' => $counts ? array_sum($counts) : 0, 'total' => $total, 'counts' => $counts,
             'error' => $error, 'resumable' => $resumable,
+            'batch' => $this->current_batch ?: null, 'warning_count' => $data['warning_count'] ?? 0,
         ];
     }
 
@@ -230,14 +234,22 @@ trait Batches
                 $data['in_progress'] = $stage . ':' . $data['offset'];
                 $this->set_import_data($data);
                 $result = $this->process_batch_record($stage, $record, $importer);
-                $outcome = is_wp_error($result) ? 'failed' : ($result === false ? 'skipped' : 'successful');
+                $warning = is_wp_error($result) ? $this->import_record_warning($record, $result, $data['offset'] + 1) : '';
+                $outcome = $warning !== '' || $result === false ? 'skipped' : (is_wp_error($result) ? 'failed' : 'successful');
                 $data['counts'][$outcome]++;
+                if ($warning !== '') $data['warning_count'] = ($data['warning_count'] ?? 0) + 1;
                 $data['offset']++;
                 $data['cursor'] = ftell($stream);
                 $data['wxr'] = $importer->checkpoint();
                 unset($data['in_progress']);
                 $this->set_import_data($data);
-                if (is_wp_error($result))
+
+                if (!$this->current_batch)
+                    $this->current_batch = ['stage' => $stage, 'counts' => ['successful' => 0, 'skipped' => 0, 'failed' => 0], 'warnings' => []];
+                $this->current_batch['counts'][$outcome]++;
+                if ($warning !== '') $this->current_batch['warnings'][] = $warning;
+
+                if ($outcome === 'failed')
                 {
                     $message = sprintf(__('Stage %1$s, record %2$d: %3$s Resume continues with the next unprocessed record.', $this->text_domain()),
                         $stage, $data['offset'], $result->get_error_message());
@@ -404,6 +416,33 @@ trait Batches
     }
 
     /**
+     * Explain recoverable skips. Only failures that occur before a record is written qualify.
+     * @param array<mixed> $record
+     * @param \WP_Error $error
+     * @param int $number
+     * @return string
+     */
+    protected function import_record_warning(array $record, \WP_Error $error, int $number): string
+    {
+        if ($record['type'] !== 'item') return '';
+        $post = $record['parsed']['data'] ?? [];
+        $type = $post['post_type'] ?? '';
+        $code = $error->get_error_code();
+        if ($type === 'attachment' && $code === 'wxr_importer.attachment_type_not_allowed')
+        {
+            $url = !empty($post['attachment_url']) ? $post['attachment_url'] : ($post['guid'] ?? '');
+            $name = basename((string) wp_parse_url($url, PHP_URL_PATH));
+        }
+        else if ($code === 'wxr_importer.invalid_post_type' && in_array($type, (array) $this->get_config('optional_post_types', []), true))
+        {
+            $name = $post['post_title'] ?: $type;
+        }
+        else return '';
+
+        return sprintf(__('Record %1$d skipped (%2$s): %3$s', $this->text_domain()), $number, $name, $error->get_error_message());
+    }
+
+    /**
      * Finalize once after all stages, retaining a receipt for lost responses.
      * @param array<mixed> $data
      * @return array<mixed>
@@ -428,8 +467,12 @@ trait Batches
         $result['pending'] = false;
         $result['status'] = 'completed';
         $result['title'] = __('Import Complete!', $this->text_domain());
-        if ($data['counts']['failed'])
-            $result['message'] = __('Import finished with failed records. Review the counts and import log.', $this->text_domain());
+        if ($data['counts']['failed'] || $result['warning_count'])
+        {
+            $result['title'] = __('Import completed with warnings', $this->text_domain());
+            $result['message'] = sprintf(__('Import totals: %1$d successful, %2$d skipped, %3$d failed.', $this->text_domain()),
+                $data['counts']['successful'], $data['counts']['skipped'], $data['counts']['failed']);
+        }
         else $result['message'] = __('Demo data imported successfully.', $this->text_domain());
         // A lost completion response may be retried without running completion hooks again.
         set_transient($this->import_data_transient_key() . '_completed', $result, HOUR_IN_SECONDS);
