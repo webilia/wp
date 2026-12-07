@@ -234,7 +234,7 @@ test('each log row uses its batch counts, while overall progress remains cumulat
 });
 
 test('real shared UI completes through the batch adapter', () => {
-    const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'All imported'});
+    const complete = progress(41, {status: 'completed', pending: false, error: '', title: 'Done', message: 'All imported'});
     const h = harness([progress(20), complete], {pending: false}, true);
     h.$('form').trigger('submit');
     h.w.document.querySelector('.js-wui-di-setup-continue').click();
@@ -271,8 +271,18 @@ for (const product of ['lsdrc', 'plc']) {
     });
 
     test(`${product} scoped importer advances from setup and completes without a native form submission`, () => {
-        const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'All imported'});
-        const h = harness([progress(20), complete], {pending: false}, true, product);
+        const authWarning = 'The demo authentication settings were skipped.';
+        const batchWarning = 'Record 3 skipped (award.svg).';
+        const first = progress(20, {
+            counts: {successful: 19, skipped: 1, failed: 0},
+            batch: {stage: 'content', counts: {successful: 19, skipped: 1, failed: 0}, warnings: [batchWarning]}
+        });
+        const complete = progress(41, {
+            status: 'completed', pending: false, error: '', stage: 'finalize', batch: null,
+            counts: {successful: 40, skipped: 1, failed: 0}, warning_count: 1, listdom_auth_warning: authWarning,
+            title: 'Import completed with warnings', message: 'Import totals: 40 successful, 1 skipped, 0 failed. ' + authWarning
+        });
+        const h = harness([first, complete], {pending: false}, true, product);
         const event = h.$.Event('submit');
         h.$('form').trigger(event);
         assert.equal(event.isDefaultPrevented(), true);
@@ -283,13 +293,18 @@ for (const product of ['lsdrc', 'plc']) {
         assert.equal(h.resume.parentElement.hidden, true);
         h.timers.shift().callback();
         assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-page`).dataset.pageState, 'done');
-        assert.match(h.w.document.querySelector('[role="status"]').textContent, /41\/41/);
-        assert.equal(h.resume.textContent, 'Resume');
+        assert.match(h.w.document.querySelector('[role="status"]').textContent, /41\/41.*40 successful, 1 skipped, 0 failed/);
+        const log = h.w.document.querySelector(`.js-${product}-wui-di-content-log`);
+        assert.match(log.textContent, /Record 3 skipped/);
+        assert.equal(log.querySelector('.is-error'), null);
+        assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-done-title`).textContent, complete.title);
+        assert.equal(h.w.document.querySelector(`.js-${product}-wui-di-done-message`).textContent, complete.message);
+        assert.equal(h.resume.hidden, true);
         h.close();
     });
 
     test(`${product} scoped recovery blocks a fresh import and resumes the saved session`, () => {
-        const complete = progress(41, {status: 'completed', pending: false, title: 'Done', message: 'Resumed'});
+        const complete = progress(41, {status: 'completed', pending: false, error: '', title: 'Done', message: 'Resumed'});
         const h = harness([complete], progress(20), true, product);
         const event = new h.w.Event('submit', {bubbles: true, cancelable: true});
         h.w.document.querySelector('form').dispatchEvent(event);

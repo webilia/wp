@@ -145,7 +145,10 @@
                 pending = false;
                 render(response);
                 session = '';
-                deferred.resolve(response);
+                // The shared UI treats the presence of an error field as failure.
+                const completion = {...response};
+                delete completion.error;
+                deferred.resolve(completion);
             }).fail(xhr => { failure(xhr); deferred.reject(xhr); });
         }
         next();

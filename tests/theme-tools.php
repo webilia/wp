@@ -144,6 +144,8 @@ check(!class_exists('AwesomeMotive\\WPContentImporter2\\WXRImporter', false), 'L
 $_GET['page'] = 'demos'; $GLOBALS['scripts'] = []; $GLOBALS['styles'] = []; $boot->assets();
 check(isset($GLOBALS['scripts']['webilia-wp-demo-import']) && !isset($GLOBALS['scripts']['webilia-demo-import']), 'Importer asset handles isolated.');
 check($GLOBALS['scripts']['webilia-wp-demo-import']['url'] === 'https://site.test/vendor/wp/assets/js/demo-import.js', 'Batch transport adapter is served by WP.');
+check($GLOBALS['scripts']['webilia-wp-demo-import']['version'] === hash_file('sha256', __DIR__ . '/../assets/js/demo-import.js'),
+    'Batch transport adapter uses a version tied to its shipped contents.');
 check(in_array('webilia-ui-v1-modal', $GLOBALS['scripts']['webilia-wp-demo-import']['deps'], true), 'Discard confirmation loads the shared modal before the batch adapter.');
 check($GLOBALS['localized']['webiliaWPImportConfig'] === ['className' => 'wui', 'ui' => 'WebiliaUI', 'labels' => 'webiliaWPImportLabels'], 'PHP supplies the browser symbols so private builds can scope the shared batch adapter.');
 check($GLOBALS['styles']['webilia-wp-demo-import']['url'] === 'https://cdn.test/ui/dist/wordpress/css/demo-import.css', 'Demo adapter CSS is served by UI.');
