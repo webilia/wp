@@ -42,12 +42,18 @@
         }
         if (!list.children.length) {
           const empty = document.createElement('p');
+          empty.dataset.wuiAnnouncementEmpty = '';
           empty.textContent = config.labels['empty_' + list.dataset.wuiAnnouncementList] || 'No announcements.';
           list.append(empty);
         }
       }
       const count = publicCount + privateBadge.filter(deadline => deadline > elapsed()).length
         + [...authorized.values()].filter(state => state === 'active').length;
+      if (typeof WebiliaUI.announcements.updateCount === 'function') {
+        WebiliaUI.announcements.updateCount(modal, count);
+        return;
+      }
+
       for (const button of document.querySelectorAll('[data-wui-modal-open]')) {
         if (button.dataset.wuiModalOpen !== modal.id) continue;
         const badge = button.querySelector('[data-wui-announcement-count]');
@@ -127,8 +133,9 @@
         if (!cachedRead && !await request('webilia_announcements_read')) throw new Error(config.labels.error);
         return visible();
       },
-      dismiss: async id => {
+      dismiss: async (id, collapse) => {
         const ok = await request('webilia_announcements_dismiss', id);
+        if (ok && !id.startsWith(prefix) && collapse) await collapse();
         // The UI also maintains public dismissal state. Repaint from the server
         // before its dismissal callback runs, including on a rejected action.
         await repaint();
@@ -147,11 +154,24 @@
     modal.addEventListener('wui:modal:closed', () => { opened = false; });
     const checkConnection = () => {
       discardPrivate();
-      if (document.hidden) return;
+      if (!document.hidden) refreshConnection();
+    };
+    const refreshConnection = () => {
       request('webilia_announcements_read', '', !opened).then(ok => {
         if (ok && opened) return repaint();
       }).catch(() => {});
     };
+    const connectionKey = 'webilia-announcements-connection:' + config.scope + ':' + config.consumer;
+    const publishConnectionChange = () => {
+      try { localStorage.setItem(connectionKey, String(Date.now())); } catch (error) { /* Storage can be disabled. */ }
+    };
+    document.addEventListener('webilia:connection:changed', () => {
+      discardPrivate();
+      publishConnectionChange();
+      if (!document.hidden) refreshConnection();
+    });
+    window.addEventListener('storage', event => { if (event.key === connectionKey) checkConnection(); });
+    if (config.connectionChanged) publishConnectionChange();
     document.addEventListener('visibilitychange', checkConnection);
     window.addEventListener('pageshow', event => { if (event.persisted) checkConnection(); });
   }
@@ -169,7 +189,10 @@
       };
       WebiliaUI.announcements.init(wrapper.querySelector('[data-wui-modal]'), {
         ...config, load: () => request('webilia_announcements_read'),
-        dismiss: id => request('webilia_announcements_dismiss', id),
+        dismiss: async (id, collapse) => {
+          await request('webilia_announcements_dismiss', id);
+          if (collapse) await collapse();
+        },
       });
     });
   }

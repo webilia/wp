@@ -144,7 +144,7 @@ class Feedback
             return;
         }
         ?>
-        <div id="web-dfd-wrapper-<?php echo esc_attr($this->plugin); ?>" class="web-dfd-wrapper web-util-hide">
+        <div id="web-dfd-wrapper-<?php echo esc_attr($this->plugin); ?>" class="web-dfd-wrapper web-util-hide<?php if (strpos($this->icon_class, 'wui-icon') !== false) echo ' wui'; ?>">
             <form id="web-dfd-form" method="post">
                 <?php wp_nonce_field('_web_dfd_nonce'); ?>
                 <input type="hidden" name="action" value="web_dfd">

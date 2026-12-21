@@ -141,14 +141,17 @@ final class AnnouncementManager
     }
 
     /**
+     * @param string $consumer
      * @param array<string, mixed> $config
+     * @param array<string, mixed> $params
      * @return string
      */
-    private static function cacheKey(array $config): string
+    private static function cacheKey(string $consumer, array $config, array $params): string
     {
-        return 'webilia_announcements_v1_' . md5(wp_json_encode([
-            get_site_url(), $config['server'], $config['basenames'],
-        ]));
+        $identity = [get_site_url(), $config['server'], $config['basenames']];
+        if ($params) $identity[] = $params;
+        $scope = !empty($config['isolated_storage']) ? $consumer . ':' : '';
+        return 'webilia_announcements_v1_' . $scope . md5(wp_json_encode($identity));
     }
 
     /**
@@ -158,19 +161,36 @@ final class AnnouncementManager
     public static function refresh(string $consumer): void
     {
         $config = self::config($consumer);
-        $key = self::cacheKey($config);
+        $params = self::params($config);
+        self::refreshCache($config, $params, self::cacheKey($consumer, $config, $params));
+    }
+
+    private static function params(array $config): array
+    {
+        $params = $config['remote_params'] ?? [];
+        return (array) (is_callable($params) ? call_user_func($params) : $params);
+    }
+
+    private static function refreshCache(array $config, array $params, string $key): void
+    {
         $cache = (array) get_option($key, []);
         $now = time();
         $attempt = (int) ($cache['attempt'] ?? 0);
         $success = (int) ($cache['success'] ?? 0);
-        if ($attempt && $attempt + ($attempt > $success ? 3600 : 86400) > $now) return;
+        $interval = $config['refresh_interval'] ?? 86400;
+        if (is_callable($interval)) $interval = call_user_func($interval);
+        $interval = max(60, (int) $interval);
+        if ($attempt && $attempt + ($attempt > $success ? min(3600, $interval) : $interval) > $now) return;
         $cache['attempt'] = $now;
         update_option($key, $cache, false);
-        $result = (new AnnouncementClient($config['basenames'], null, $config['server']))->fetch();
+        $result = (new AnnouncementClient($config['basenames'], null, $config['server']))->fetch($params);
         if (!$result['success']) return;
         $items = [];
         foreach ($result['items'] as $raw) {
-            $item = self::normalize($raw, 'remote:' . (string) $raw['id']);
+            $id = (string) $raw['id'];
+            if (is_callable($config['remote_id'] ?? null)) $id = call_user_func($config['remote_id'], $id);
+            if ($id === '') continue;
+            $item = self::normalize($raw, 'remote:' . $id);
             if ($item) $items[$item['id']] = $item;
         }
 
@@ -185,16 +205,31 @@ final class AnnouncementManager
     public static function snapshot(string $consumer, bool $includePrivate = true): array
     {
         $config = self::config($consumer);
-        self::refresh($consumer);
-        $cache = (array) get_option(self::cacheKey($config), []);
+        $params = self::params($config);
+        $key = self::cacheKey($consumer, $config, $params);
+        self::refreshCache($config, $params, $key);
+        $cache = (array) get_option($key, []);
         $usable = !empty($cache['success']) && (int) $cache['success'] + 604800 > time();
         $items = $usable ? (array) ($cache['items'] ?? []) : [];
+        if (empty($cache['success']) && is_callable($config['legacy_remote_items'] ?? null)) {
+            foreach (call_user_func($config['legacy_remote_items']) as $raw) {
+                $item = self::normalize($raw, 'remote:' . $raw['id']);
+                if ($item) $items[] = $item;
+            }
+        }
+
+        $items = array_column($items, null, 'id');
         $locals = is_callable($config['local_items']) ? call_user_func($config['local_items']) : $config['local_items'];
         foreach ((array) $locals as $raw) {
             if (!is_array($raw) || !isset($raw['id'])) continue;
-            $id = !empty($raw['shared']) ? 'local:shared:' : 'local:consumer:' . $consumer . ':';
-            $item = self::normalize($raw, $id . (string) $raw['id']);
-            if ($item) $items[] = $item;
+            $prefix = !empty($raw['shared']) ? 'local:shared:' : 'local:consumer:' . $consumer . ':';
+            // Keep the ID stable when an override outlives its corresponding remote item.
+            if (!empty($config['local_overrides_remote'])) $prefix = 'remote:';
+            $item = self::normalize($raw, $prefix . (string) $raw['id']);
+            if ($item) {
+                $item['state'] = $raw['state'] ?? 'active';
+                $items[$item['id']] = $item;
+            }
         }
 
         $private = $includePrivate ? self::privateFeed($consumer) : null;
@@ -211,6 +246,7 @@ final class AnnouncementManager
         $dismissals = (array) get_option(self::DISMISSALS, []);
         $visible = [];
         $now = time();
+        $scope = !empty($config['isolated_storage']) ? $consumer : '';
         foreach ($items as $item) {
             // Keep the published service's existing IDs; custom servers have independent identities.
             if (strpos($item['id'], 'remote:') === 0 && $config['server'] !== 'https://api.webilia.com/announcements') {
@@ -220,9 +256,25 @@ final class AnnouncementManager
             // The private API has already authorized publication. Keep its
             // timestamp for display and ordering, even if the site clock lags.
             $privateItem = strpos($item['id'], 'private:') === 0;
-            if ((!$privateItem && $item['starts'] > $now) || ($item['ends'] > 0 && $item['ends'] <= $now)) continue;
-            $dismissed = isset($dismissals[$item['id']]) || get_option(self::dismissalKey($item['id']), false) !== false;
+            $id = $item['id'];
+            $dismissed = (!$scope && isset($dismissals[$id]))
+                || get_option(self::dismissalKey($id, $scope), false) !== false
+                || ($item['state'] ?? '') === 'dismissed'
+                || (is_callable($config['legacy_dismissed'] ?? null) && call_user_func($config['legacy_dismissed'], $id));
+            $expired = $item['ends'] > 0 && $item['ends'] <= $now;
+            if (($expired || (!$privateItem && $item['starts'] > $now))
+                && ($privateItem || !$dismissed || empty($config['keep_dismissed_history']))) continue;
+
             $item['state'] = $dismissed ? 'dismissed' : 'active';
+            if (!empty($config['resolve_cta'])) {
+                $relative = preg_match('~^/(?!/)[^\s\\\\]*$~', $item['url']) === 1;
+                if ($relative) $item['url'] = home_url($item['url']);
+                $item['new_tab'] = !$relative;
+                if ($item['url'] && !$item['cta_label']) $item['cta_label'] = $config['labels']['learn_more'] ?? 'Learn More';
+            }
+            if ($item['starts'] && is_callable($config['date_label'] ?? null)) {
+                $item['date_label'] = call_user_func($config['date_label'], $item['starts']);
+            }
             $visible[$item['id']] = $item;
         }
 
@@ -301,11 +353,13 @@ final class AnnouncementManager
      */
     public static function dismiss(string $consumer, string $id): bool
     {
+        $config = self::config($consumer);
+        $scope = !empty($config['isolated_storage']) ? $consumer : '';
         $snapshot = self::snapshot($consumer);
         foreach ($snapshot['items'] as $item) {
             if ($item['id'] !== $id) continue;
             // One option per stable ID avoids read-modify-write losses between different dismissals.
-            add_option(self::dismissalKey($id), time(), '', false);
+            add_option(self::dismissalKey($id, $scope), time(), '', false);
             return true;
         }
 
@@ -314,11 +368,26 @@ final class AnnouncementManager
 
     /**
      * @param string $id
+     * @param string $scope
      * @return string
      */
-    private static function dismissalKey(string $id): string
+    private static function dismissalKey(string $id, string $scope = ''): string
     {
-        return self::DISMISSALS . '_' . hash('sha256', $id);
+        return self::DISMISSALS . '_' . ($scope === '' ? '' : $scope . ':') . hash('sha256', $id);
+    }
+
+    /** Delete consumer-owned data on uninstall. Shared caches and dismissals are retained. */
+    public static function purge(string $consumer): void
+    {
+        global $wpdb;
+        foreach (['webilia_announcements_v1_', self::DISMISSALS . '_'] as $prefix) {
+            $keys = $wpdb->get_col($wpdb->prepare(
+                "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+                $wpdb->esc_like($prefix . $consumer . ':') . '%'
+            ));
+            foreach ($keys as $key) delete_option($key);
+        }
+        delete_option('webilia_private_announcements_v1_' . $consumer);
     }
 
     /**
@@ -394,7 +463,9 @@ final class AnnouncementManager
     private static function onScreen(array $config): bool
     {
         $screen = get_current_screen();
-        return $screen && in_array($screen->id, $config['screens'], true) && current_user_can($config['capability']);
+        if (!$screen || !current_user_can($config['capability'])) return false;
+        return is_callable($config['screens']) ? (bool) call_user_func($config['screens'], $screen)
+            : in_array($screen->id, $config['screens'], true);
     }
 
     /**
@@ -404,7 +475,6 @@ final class AnnouncementManager
     {
         foreach (self::$consumers as $consumer => $config) {
             if (!self::onScreen($config)) continue;
-            self::snapshot($consumer, false);
             Assets::enqueue(['announcements'], $config['ui_url']);
             $handle = self::privateFeed($consumer) ? 'webilia-wp-v1-private-inbox' : 'webilia-wp-v1-announcements';
             wp_enqueue_script($handle, rtrim($config['package_url'], '/') . '/assets/js/announcements.js',
@@ -421,8 +491,10 @@ final class AnnouncementManager
         $config = self::config($consumer);
         if (!current_user_can($config['capability'])) return [];
         $snapshot = self::snapshot($consumer);
-        return ['type' => 'button', 'icon' => 'bell', 'label' => $config['title'],
-            'target' => 'webilia-announcements-' . $consumer, 'count' => $snapshot['active_count']];
+        return ['type' => 'button', 'icon' => 'bell', 'label' => $config['button_label'] ?? $config['title'],
+            'count_label' => $config['labels']['count']
+                ?? null, 'target' => 'webilia-announcements-'
+                . $consumer, 'count' => $snapshot['active_count']];
     }
 
     /**
@@ -438,6 +510,8 @@ final class AnnouncementManager
         $snapshot = $private ? self::browserSnapshot($consumer, true) : self::snapshot($consumer, false);
         $props = ['id' => 'webilia-announcements-' . $consumer, 'title' => $config['title'],
             'labels' => $config['labels'], 'class' => $config['class'] ?? ''];
+        if (!empty($config['show_panel_count'])) $props['active_count'] = $snapshot['active_count'];
+        if (!empty($config['close_icon_url'])) $props['close_icon_url'] = $config['close_icon_url'];
         foreach (['active', 'dismissed'] as $state) {
             $props[$state] = array_values(array_filter($snapshot['items'], static function ($item) use ($state): bool {
                 return $item['state'] === $state;
@@ -446,7 +520,11 @@ final class AnnouncementManager
 
         $data = array_merge($snapshot, ['consumer' => $consumer, 'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('webilia_announcements_' . $consumer), 'labels' => $config['labels'],
-            'scope' => 'site-' . get_current_blog_id()]);
+            'scope' => 'site-' . get_current_blog_id(), 'serverDates' => is_callable($config['date_label'] ?? null)]);
+        if (!empty($config['dismiss_duration'])) $data['dismissDuration'] = (int) $config['dismiss_duration'];
+        if ($private && is_callable($config['connection_changed'] ?? null)) {
+            $data['connectionChanged'] = (bool) call_user_func($config['connection_changed']);
+        }
         $attribute = $private ? 'data-webilia-private-announcements' : 'data-webilia-announcements';
         return '<div ' . $attribute . '="' . Html::escape(wp_json_encode($data)) . '">' . AnnouncementCenter::render($props) . '</div>';
     }
