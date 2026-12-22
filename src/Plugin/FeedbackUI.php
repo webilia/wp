@@ -37,6 +37,12 @@ trait FeedbackUI
         $props = $this->ui_config;
         $props['id'] = 'webilia-feedback-' . md5($this->basename);
         $props['reasons'] = $this->reasons();
+        foreach ($props['reasons'] as &$reason) {
+            foreach (['title', 'placeholder'] as $field) {
+                if (isset($reason[$field])) $reason[$field] = wp_specialchars_decode($reason[$field], ENT_QUOTES);
+            }
+        }
+        unset($reason);
         $config = ['basename' => $this->basename, 'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('webilia_feedback_' . $this->basename),
             'reasonRequired' => $this->ui_config['reason_required'] ?? __('Please select a reason.', $this->textdomain),

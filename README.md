@@ -108,6 +108,29 @@ new UIFeedback([
 ]);
 ```
 
+`screens` also accepts a predicate that receives the current WordPress screen. Existing consumers can migrate
+stored announcements with `legacy_remote_items` (a callback supplying the previous cache until the first
+successful fetch) and `legacy_dismissed` (a callback receiving a namespaced announcement ID). Use
+`isolated_storage` for consumer-specific storage and `AnnouncementManager::purge()` on uninstall. Opt in to
+`keep_dismissed_history` to retain public or local dismissals after expiry. Private notices always honor their
+authorization and expiration.
+
+Consumers can pass `remote_params` and `refresh_interval` as values or callbacks. An optional `remote_id`
+callback preserves a consumer's existing public ID format. `local_overrides_remote` lets a local item with
+the same ID replace an item from the public feed and retain its dismissal. With `resolve_cta`, site-relative
+links use the site's home URL, external links open in a new tab, and empty CTA labels use `labels.learn_more`.
+
+`public_item` optionally maps public and local item fields before normalization. Set `cache_max_age` to `0`
+to keep the last successful public cache during service outages. Individual expiry dates still apply.
+`preserve_description_newlines` retains plain newlines for themes that display them with CSS.
+Consumers that use `remote_id`, `public_item`, or `preserve_description_newlines` have their own public cache
+because those options change the normalized items stored there.
+Set `group_heading` to use Webilia UI's grouped announcement heading layout.
+Supply `date_label` to format dates on the server. If Connect changes in an AJAX action, dispatch
+`webilia:connection:changed` after success. A `connection_changed` callback can signal the same change on
+the return page when Connect redirects through an external service.
+
+
 Register before `init`/`current_screen`, normally on `plugins_loaded`. The manager enqueues only configured screens and checks capability. `snapshot(consumer)` fetches initially with a five-second timeout, then refreshes daily; failures retry after one hour and retain the last successful feed for seven days. Successful empty lists replace prior items. One daily cron hook processes distinct configurations once. Call `unregister(consumer, $networkWide)` during deactivation, passing the flag supplied by WordPress; the final consumer removes the shared schedule on the current site or across the current network for network-wide deactivation. Each site keeps its own non-autoloaded cache, registered consumer basenames, and dismissals. Network cleanup checks each site’s active plugins and network-active plugins against that site’s registry, retaining schedules for surviving consumers. Product sets are fetched separately to preserve the API's targeting/exclusion rules.
 
 Remote IDs use `remote:` plus the announcement ID for the published service; custom servers additionally include a hash of their server URL so unrelated IDs do not share dismissal state. Dismissals are stored in independent non-autoloaded options per stable ID; preceding aggregate dismissal records remain readable. local IDs use `local:consumer:consumer-id:item-id`, or `local:shared:id` when an item explicitly has `shared: true`. Local/remote payloads accept API fields `body`, `severity`, `priority`, `start_at`, `end_at`, and `cta`, or `description`, `created_at`, `expires_at`, `url`, and `cta_label`. The manager sanitizes HTML/URLs, converts description line breaks to `<br>` tags while retaining blank lines, and applies dates before counting. Register the same local shared ID only for intentionally identical items.
