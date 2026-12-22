@@ -24,7 +24,12 @@ function get_site_url() { return 'https://site.test'; }
 function get_current_blog_id() { return 1; }
 function get_current_screen() { return (object) ['id' => $GLOBALS['screen'] ?? 'consumer']; }
 function get_option($key, $default = false) { if (($GLOBALS['multisite'] ?? false) && isset($GLOBALS['site_options'][$GLOBALS['blog'] ?? 1][$key])) return $GLOBALS['site_options'][$GLOBALS['blog'] ?? 1][$key]; return $GLOBALS['options'][$key] ?? ($key === 'date_format' ? 'Y-m-d' : $default); }
-function add_option($key, $value, $deprecated = '', $autoload = null) { if (array_key_exists($key, $GLOBALS['options'])) return false; $GLOBALS['options'][$key] = $value; $GLOBALS['added_options'][] = [$key, $autoload]; return true; }
+function add_option($key, $value, $deprecated = '', $autoload = null) {
+    if (!empty($GLOBALS['reject_option_add']) || array_key_exists($key, $GLOBALS['options'])) return false;
+    $GLOBALS['options'][$key] = $value;
+    $GLOBALS['added_options'][] = [$key, $autoload];
+    return true;
+}
 function get_site_option($key, $default = false) { return $GLOBALS['network_options'][$key] ?? $default; }
 function update_option($key, $value, $autoload = null) { if ($GLOBALS['multisite'] ?? false) { $GLOBALS['site_options'][$GLOBALS['blog'] ?? 1][$key] = $value; return true; } $GLOBALS['options'][$key] = $value; return true; }
 function wp_clear_scheduled_hook($hook) { unset($GLOBALS['scheduled'][$hook]); $GLOBALS['cleared_sites'][] = $GLOBALS['blog'] ?? 1; }
@@ -41,7 +46,8 @@ function sanitize_textarea_field($text) { return trim(strip_tags($text)); }
 function sanitize_key($text) { return preg_replace('/[^a-z0-9_-]/', '', strtolower($text)); }
 function esc_url_raw($url, $protocols = null) { return preg_match('~^(https?://|/(?!/))~', $url) ? $url : ''; }
 function wp_kses_post($html) { return strip_tags($html, '<strong><p>'); }
-function wp_date($format, $timestamp) { return gmdate($format, $timestamp); }
+function get_date_from_gmt($date) { return gmdate('Y-m-d H:i:s', strtotime($date . ' UTC') - 5 * 3600); }
+function date_i18n($format, $timestamp) { return gmdate($format, $timestamp); }
 function wp_unslash($value) { return stripslashes($value); }
 function __( $text, $domain = null) { return $text; }
 function esc_attr($text) { return htmlspecialchars($text, ENT_QUOTES); }
@@ -70,8 +76,9 @@ foreach ([false, ['code' => 503, 'body' => '[]'], ['code' => 200, 'body' => '{}'
     check(!$client->fetch()['success'] && $client->getAnnouncements() === [], 'Failure shape and legacy API.');
 }
 $GLOBALS['calls'] = [];
+$published = strtotime('2024-01-02 02:00:00 UTC');
 $GLOBALS['remote'] = ['code' => 200, 'body' => json_encode([
-    ['id' => 1, 'title' => 'Shared', 'body' => "<script>bad()</script><strong>safe</strong>\n\nNext line\r\nSignature\rTeam", 'priority' => 5, 'cta' => ['label' => 'Danger', 'url' => 'javascript:bad()']],
+    ['id' => 1, 'title' => 'Shared', 'created_at' => $published, 'body' => "<script>bad()</script><strong>safe</strong>\n\nNext line\r\nSignature\rTeam", 'priority' => 5, 'cta' => ['label' => 'Danger', 'url' => 'javascript:bad()']],
     ['id' => 2, 'title' => 'Future', 'start_at' => time() + 1000],
     ['id' => 3, 'title' => 'Expired', 'end_at' => time() - 1000],
     ['id' => 4, 'title' => 'Low priority', 'priority' => 1],
@@ -81,20 +88,29 @@ foreach ([[''], ['<b></b>']] as $invalid) {
     try { Manager::register('invalid', ['basenames' => $invalid]); throw new RuntimeException('Empty normalized product set accepted.'); } catch (InvalidArgumentException $expected) {}
 }
 Manager::register('one', $config);
-Manager::register('same', $config);
+Manager::register('same', $config + ['date_label' => static function ($timestamp) { return 'Published ' . $timestamp; }]);
 Manager::register('two', ['basenames' => ['two/two.php']]);
 Manager::schedule(); Manager::schedule();
 check(count($GLOBALS['scheduled']) === 1 && count($GLOBALS['hooks'][Manager::CRON_HOOK]) === 1, 'One cron registration.');
 $a = Manager::snapshot('one');
 check(count($GLOBALS['calls']) === 1 && $GLOBALS['calls'][0][1]['timeout'] === 5, 'First load uses bounded fetch.');
 check($a['active_count'] === 3 && $a['items'][0]['id'] === 'remote:1', 'Scheduling, expiration, and priority.');
+check($a['items'][0]['date_label'] === '2024-01-01', 'WordPress without wp_date formats dates in the site timezone.');
 check($a['items'][0]['url'] === '' && strpos($a['items'][0]['description_html'], '<script>') === false, 'Remote sanitation.');
 check(strpos($a['items'][0]['description_html'], "<strong>safe</strong><br>\n<br>\nNext line<br>\r\nSignature<br>\rTeam") !== false, 'Preserve paragraphs and LF/CRLF/CR lines as br tags after sanitation.');
-Manager::snapshot('same'); Manager::snapshot('one');
+check(Manager::snapshot('same')['items'][0]['date_label'] === 'Published ' . $published,
+    'Consumer date labels take precedence even with a shared cache.');
+Manager::snapshot('one');
 check(count($GLOBALS['calls']) === 1, 'Identical product sets reuse cache.');
 Manager::snapshot('two');
 check(count($GLOBALS['calls']) === 2 && strpos($GLOBALS['calls'][1][0], 'two%2Ftwo.php') !== false, 'Different sets retain server targeting.');
+$GLOBALS['reject_option_add'] = true;
+$_POST = ['consumer' => 'one', 'nonce' => 'webilia_announcements_one', 'id' => 'remote:1'];
+$rejected = response([Manager::class, 'ajaxDismiss']);
+check(!$rejected->success && $rejected->data['active_count'] === 3, 'A failed write leaves the notice active and available to retry.');
+unset($GLOBALS['reject_option_add']);
 check(Manager::dismiss('one', 'remote:1'), 'Dismiss known ID.');
+check(Manager::dismiss('one', 'remote:1'), 'Retrying a saved dismissal succeeds.');
 check(Manager::snapshot('two')['active_count'] === 1, 'Shared ID dismissal propagates across products.');
 check(Manager::dismiss('two', 'remote:4'), 'Independent second ID dismissal.');
 check(count($GLOBALS['added_options']) === 2 && $GLOBALS['added_options'][0][0] !== $GLOBALS['added_options'][1][0]

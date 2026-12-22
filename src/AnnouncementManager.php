@@ -276,9 +276,7 @@ final class AnnouncementManager
                 $item['new_tab'] = !$relative;
                 if ($item['url'] && !$item['cta_label']) $item['cta_label'] = $config['labels']['learn_more'] ?? 'Learn More';
             }
-            if ($item['starts'] && is_callable($config['date_label'] ?? null)) {
-                $item['date_label'] = call_user_func($config['date_label'], $item['starts']);
-            }
+            $item['date_label'] = $item['starts'] ? self::dateLabel($config, $item['starts']) : '';
             $visible[$item['id']] = $item;
         }
 
@@ -325,6 +323,17 @@ final class AnnouncementManager
         return is_string($value) && $value !== '' ? max(0, (int) strtotime($value)) : 0;
     }
 
+    private static function dateLabel(array $config, int $timestamp): string
+    {
+        if (is_callable($config['date_label'] ?? null)) return call_user_func($config['date_label'], $timestamp);
+
+        $format = get_option('date_format');
+        if (function_exists('wp_date')) return wp_date($format, $timestamp);
+
+        $localDate = get_date_from_gmt(gmdate('Y-m-d H:i:s', $timestamp));
+        return date_i18n($format, strtotime($localDate . ' UTC'));
+    }
+
     private static function normalizePublic(array $config, array $raw, string $id): array
     {
         if (is_callable($config['public_item'] ?? null)) $raw = call_user_func($config['public_item'], $raw);
@@ -354,8 +363,7 @@ final class AnnouncementManager
             'url' => esc_url_raw(is_scalar($url) ? (string) $url : '', ['http', 'https']),
             'cta_label' => sanitize_text_field(is_scalar($label) ? (string) $label : ''),
             'severity' => $severity, 'priority' => is_numeric($raw['priority'] ?? null) ? (int) $raw['priority'] : 0,
-            'starts' => $start, 'ends' => $end, 'date' => $start ? gmdate('c', $start) : '',
-            'date_label' => $start ? wp_date(get_option('date_format'), $start) : ''];
+            'starts' => $start, 'ends' => $end, 'date' => $start ? gmdate('c', $start) : ''];
     }
 
     /**
@@ -371,8 +379,9 @@ final class AnnouncementManager
         foreach ($snapshot['items'] as $item) {
             if ($item['id'] !== $id) continue;
             // One option per stable ID avoids read-modify-write losses between different dismissals.
-            add_option(self::dismissalKey($id, $scope), time(), '', false);
-            return true;
+            $key = self::dismissalKey($id, $scope);
+            return add_option($key, time(), '', false) || $item['state'] === 'dismissed'
+                || get_option($key, false) !== false;
         }
 
         return false;
