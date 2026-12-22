@@ -126,6 +126,17 @@ $GLOBALS['allow'] = true;
 $_POST = ['consumer' => 'two', 'nonce' => 'webilia_announcements_two', 'id' => 'unknown'];
 check(response([Manager::class, 'ajaxDismiss'])->status === 400, 'Membership check.');
 
+$GLOBALS['remote'] = ['code' => 200, 'body' => json_encode([['id' => 123, 'title' => 'Public item']])];
+$publicConfig = ['basenames' => ['mapping/mapping.php']];
+Manager::register('mapped', $publicConfig + ['remote_id' => static function ($id) { return 'old-' . $id; }]);
+Manager::register('unmapped', $publicConfig);
+check(Manager::snapshot('mapped')['items'][0]['id'] === 'remote:old-123', 'Mapped consumer retains its own public ID.');
+check(Manager::snapshot('unmapped')['items'][0]['id'] === 'remote:123', 'Mapped cache does not change the default public ID.');
+check(Manager::dismiss('mapped', 'remote:old-123') && Manager::snapshot('unmapped')['active_count'] === 1,
+    'Mapped dismissal does not affect a consumer using the original ID.');
+Manager::unregister('mapped');
+Manager::unregister('unmapped');
+
 class LegacyFeedback extends Feedback {
     public $handled = 0;
     public function reasons(): array { return ['other' => ['title' => 'Other', 'placeholder' => 'Explain', 'icon' => 'question']]; }

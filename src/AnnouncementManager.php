@@ -150,7 +150,10 @@ final class AnnouncementManager
     {
         $identity = [get_site_url(), $config['server'], $config['basenames']];
         if ($params) $identity[] = $params;
-        $scope = !empty($config['isolated_storage']) ? $consumer . ':' : '';
+        // These options change the normalized items stored in the public cache.
+        $customItems = is_callable($config['remote_id'] ?? null) || is_callable($config['public_item'] ?? null)
+            || !empty($config['preserve_description_newlines']);
+        $scope = !empty($config['isolated_storage']) || $customItems ? $consumer . ':' : '';
         return 'webilia_announcements_v1_' . $scope . md5(wp_json_encode($identity));
     }
 
@@ -519,6 +522,7 @@ final class AnnouncementManager
         $snapshot = $private ? self::browserSnapshot($consumer, true) : self::snapshot($consumer, false);
         $props = ['id' => 'webilia-announcements-' . $consumer, 'title' => $config['title'],
             'labels' => $config['labels'], 'class' => $config['class'] ?? ''];
+        if (!empty($config['group_heading'])) $props['group_heading'] = true;
         if (!empty($config['show_panel_count'])) $props['active_count'] = $snapshot['active_count'];
         if (!empty($config['close_icon_url'])) $props['close_icon_url'] = $config['close_icon_url'];
         foreach (['active', 'dismissed'] as $state) {

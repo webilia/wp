@@ -123,6 +123,9 @@ links use the site's home URL, external links open in a new tab, and empty CTA l
 `public_item` optionally maps public and local item fields before normalization. Set `cache_max_age` to `0`
 to keep the last successful public cache during service outages. Individual expiry dates still apply.
 `preserve_description_newlines` retains plain newlines for themes that display them with CSS.
+Consumers that use `remote_id`, `public_item`, or `preserve_description_newlines` have their own public cache
+because those options change the normalized items stored there.
+Set `group_heading` to use Webilia UI's grouped announcement heading layout.
 Supply `date_label` to format dates on the server. If Connect changes in an AJAX action, dispatch
 `webilia:connection:changed` after success. A `connection_changed` callback can signal the same change on
 the return page when Connect redirects through an external service.
