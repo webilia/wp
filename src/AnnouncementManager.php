@@ -190,7 +190,7 @@ final class AnnouncementManager
             $id = (string) $raw['id'];
             if (is_callable($config['remote_id'] ?? null)) $id = call_user_func($config['remote_id'], $id);
             if ($id === '') continue;
-            $item = self::normalize($raw, 'remote:' . $id);
+            $item = self::normalizePublic($config, $raw, 'remote:' . $id);
             if ($item) $items[$item['id']] = $item;
         }
 
@@ -209,11 +209,12 @@ final class AnnouncementManager
         $key = self::cacheKey($consumer, $config, $params);
         self::refreshCache($config, $params, $key);
         $cache = (array) get_option($key, []);
-        $usable = !empty($cache['success']) && (int) $cache['success'] + 604800 > time();
+        $maxAge = (int) ($config['cache_max_age'] ?? 604800);
+        $usable = !empty($cache['success']) && ($maxAge === 0 || (int) $cache['success'] + $maxAge > time());
         $items = $usable ? (array) ($cache['items'] ?? []) : [];
         if (empty($cache['success']) && is_callable($config['legacy_remote_items'] ?? null)) {
             foreach (call_user_func($config['legacy_remote_items']) as $raw) {
-                $item = self::normalize($raw, 'remote:' . $raw['id']);
+                $item = self::normalizePublic($config, $raw, 'remote:' . $raw['id']);
                 if ($item) $items[] = $item;
             }
         }
@@ -225,7 +226,7 @@ final class AnnouncementManager
             $prefix = !empty($raw['shared']) ? 'local:shared:' : 'local:consumer:' . $consumer . ':';
             // Keep the ID stable when an override outlives its corresponding remote item.
             if (!empty($config['local_overrides_remote'])) $prefix = 'remote:';
-            $item = self::normalize($raw, $prefix . (string) $raw['id']);
+            $item = self::normalizePublic($config, $raw, $prefix . (string) $raw['id']);
             if ($item) {
                 $item['state'] = $raw['state'] ?? 'active';
                 $items[$item['id']] = $item;
@@ -238,7 +239,7 @@ final class AnnouncementManager
                 $item = self::normalize([
                     'title' => $notice['title'], 'description' => $notice['html'], 'url' => $notice['cta_url'],
                     'cta_label' => $notice['cta_label'], 'created_at' => $notice['published_at'], 'expires_at' => $notice['expires_at'],
-                ], 'private:' . $consumer . ':' . $notice['id']);
+                ], 'private:' . $consumer . ':' . $notice['id'], empty($config['preserve_description_newlines']));
                 if ($item) $items[] = $item;
             }
         }
@@ -321,12 +322,19 @@ final class AnnouncementManager
         return is_string($value) && $value !== '' ? max(0, (int) strtotime($value)) : 0;
     }
 
+    private static function normalizePublic(array $config, array $raw, string $id): array
+    {
+        if (is_callable($config['public_item'] ?? null)) $raw = call_user_func($config['public_item'], $raw);
+        return self::normalize($raw, $id, empty($config['preserve_description_newlines']));
+    }
+
     /**
      * @param array<string, mixed> $raw
      * @param string $id
+     * @param bool $lineBreaks
      * @return array<string, mixed>
      */
-    private static function normalize(array $raw, string $id): array
+    private static function normalize(array $raw, string $id, bool $lineBreaks): array
     {
         if (!preg_match('/^[a-zA-Z0-9_:.-]{1,200}$/', $id) || empty($raw['title']) || !is_scalar($raw['title'])) return [];
         $start = self::timestamp($raw['start_at'] ?? ($raw['created_at'] ?? 0));
@@ -335,10 +343,11 @@ final class AnnouncementManager
         if (!in_array($severity, ['info', 'success', 'warning', 'danger', 'error'], true)) $severity = 'info';
         $cta = isset($raw['cta']) && is_array($raw['cta']) ? $raw['cta'] : [];
         $description = $raw['description'] ?? ($raw['body'] ?? '');
+        $description = wp_kses_post(is_scalar($description) ? (string) $description : '');
         $url = $raw['url'] ?? ($cta['url'] ?? '');
         $label = $raw['cta_label'] ?? ($cta['label'] ?? '');
         return ['id' => $id, 'title' => sanitize_text_field((string) $raw['title']),
-            'description_html' => nl2br(wp_kses_post(is_scalar($description) ? (string) $description : ''), false),
+            'description_html' => $lineBreaks ? nl2br($description, false) : $description,
             'url' => esc_url_raw(is_scalar($url) ? (string) $url : '', ['http', 'https']),
             'cta_label' => sanitize_text_field(is_scalar($label) ? (string) $label : ''),
             'severity' => $severity, 'priority' => is_numeric($raw['priority'] ?? null) ? (int) $raw['priority'] : 0,
